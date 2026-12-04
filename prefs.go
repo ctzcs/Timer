@@ -19,7 +19,7 @@ import (
 
 // schemaVersion 是 config.json 的结构版本，与 appVersion 无关。
 // 改配置结构时 +1，并在 migrations 里注册对应迁移函数。
-const schemaVersion = 3
+const schemaVersion = 4
 
 // 计时模式：单次倒计时 / 循环作息。
 const (
@@ -63,6 +63,10 @@ const maxRingtoneBytes = 20 * 1024 * 1024
 
 var defaultAnim = true
 var defaultCycleAuto = true
+var defaultNotify = true
+
+var themes = map[string]bool{"light": true, "dark": true, "system": true}
+var scales = map[int]bool{80: true, 100: true, 115: true}
 
 // CycleRule 是课表里的一个时段，每天重复生效。
 type CycleRule struct {
@@ -83,6 +87,10 @@ type Prefs struct {
 	RingtoneFile   string      `json:"ringtoneFile"`
 	RingtoneName   string      `json:"ringtoneName"`
 	Volume         int         `json:"volume"`
+	Theme          string      `json:"theme"`
+	Opacity        int         `json:"opacity"`
+	Scale          int         `json:"scale"`
+	Notify         bool        `json:"notify"`
 	Anim           bool        `json:"anim"`
 	Mode           string      `json:"mode"`
 	CycleWork      int         `json:"cycleWork"`      // 循环段内工作时长（分钟）
@@ -103,6 +111,10 @@ func defaultPrefs() Prefs {
 		Alarm:          "loop",
 		Ringtone:       "chime",
 		Volume:         80,
+		Theme:          "light",
+		Opacity:        100,
+		Scale:          100,
+		Notify:         defaultNotify,
 		Anim:           defaultAnim,
 		Mode:           modeCountdown,
 		CycleWork:      45,
@@ -119,6 +131,7 @@ var migrations = map[int]func(*Prefs){
 	1: migrateV0toV1,
 	2: migrateV1toV2,
 	3: migrateV2toV3,
+	4: migrateV3toV4,
 }
 
 // migrateV0toV1：0.1.x 旧格式（无 version 字段）→ v1（新增循环作息字段）。
@@ -130,9 +143,12 @@ func migrateV0toV1(_ *Prefs) {}
 // CycleLongEvery 默认 0（不启用），升级用户的工作/休息节奏保持不变。
 func migrateV1toV2(_ *Prefs) {}
 
-// migrateV2toV3：0.2.4 的 v2 → v3（新增自定义铃声与音量字段）。
+// migrateV2toV3：0.2.5 的 v2 → v3（新增自定义铃声与音量字段）。
 // 新字段从 defaultPrefs 拿到默认值，旧用户保持经典三音铃声与 80% 音量。
 func migrateV2toV3(_ *Prefs) {}
+
+// migrateV3toV4：0.3.0 的 v3 → v4（新增主题、闲置透明度、尺寸缩放与系统通知）。
+func migrateV3toV4(_ *Prefs) {}
 
 // parsePrefs 解析并规范化配置字节流：跑迁移链到当前版本，再做钳位与白名单校验。
 // 任何坏值都以默认值兜底，绝不让应用起不来。解析彻底失败返回错误，由调用方备份原文件。
@@ -156,6 +172,9 @@ func parsePrefs(data []byte) (Prefs, error) {
 		}
 		if _, ok := raw["cycleAuto"]; !ok {
 			p.CycleAuto = defaultCycleAuto
+		}
+		if _, ok := raw["notify"]; !ok {
+			p.Notify = defaultNotify
 		}
 	}
 
@@ -183,6 +202,15 @@ func sanitizePrefs(p *Prefs) {
 	}
 	if p.Volume < 1 || p.Volume > 100 {
 		p.Volume = 80
+	}
+	if !themes[p.Theme] {
+		p.Theme = "light"
+	}
+	if p.Opacity < 40 || p.Opacity > 100 {
+		p.Opacity = 100
+	}
+	if !scales[p.Scale] {
+		p.Scale = 100
 	}
 	if !cycleModes[p.Mode] {
 		p.Mode = modeCountdown

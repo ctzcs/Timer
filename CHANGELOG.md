@@ -3,6 +3,21 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-12-04
+
+### Added
+
+- **Light / Dark / System theme**: added a charcoal dark body with luminous dark-green LCD styling (`[data-theme="dark"]`) and an option to follow the Windows system appearance across both the widget and Settings window.
+- **Widget size & idle opacity**: choose between Compact (`80%`), Standard (`100%`), and Large (`115%`) widget sizes (with dynamic window resizing), plus an Idle Opacity slider (`40–100%`) that restores to full opacity on hover, focus, or alarm ring.
+- **Quick duration presets**: focusing the duration input in countdown mode reveals quick-pick pills (`5 / 15 / 25 / 45 / 60` min).
+- **Desktop notifications & live tray tooltip**: optional Windows toast notifications when timers finish or phases change (click the notification to bring the timer forward), and live remaining countdown time in the system tray tooltip.
+- **Release SHA256 verification**: `.github/workflows/release.yml` now publishes `checksums.txt`, and `ApplyUpdate` verifies the downloaded zip's SHA256 digest before extracting and swapping `timer.exe`.
+
+### Fixed
+
+- **Audio preview & fallback polish**: dragging the volume slider now updates active preview playback live, full custom ringtones can be previewed without an 8-second cutoff, and custom-audio fallback cleans up the prior animation interval.
+- **Cycle hover tooltip & docs**: cycle-mode bar tooltips now display the active phase, timetable slot, and next phase end time (`HH:MM`); README documentation updated for all recent features.
+
 ## [0.2.5] - 2026-12-04
 
 ### Added

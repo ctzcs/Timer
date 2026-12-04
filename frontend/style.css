@@ -31,6 +31,11 @@ body {
 
 /* ---- 机身 ---- */
 
+.stage {
+  transform: scale(var(--scale, 1));
+  transform-origin: center;
+}
+
 .device {
   /* 拖动区域：整个机身；交互元件用 no-drag 排除 */
   --app-region: drag;
@@ -42,6 +47,8 @@ body {
   padding: 21px 13px;
   display: flex;
   gap: 12px;
+  opacity: var(--idle-opacity, 1);
+  transition: opacity 0.2s ease;
   background: linear-gradient(180deg, #fafaf8 0%, #f1f1ee 54%, #e5e5e1 100%);
   border: 1px solid rgba(0, 0, 0, 0.11);
   box-shadow:
@@ -49,6 +56,13 @@ body {
     inset 0 -2px 4px rgba(0, 0, 0, 0.06),
     0 2px 5px rgba(0, 0, 0, 0.14),
     0 12px 26px rgba(0, 0, 0, 0.24);
+}
+
+.device:hover,
+.device:focus-within,
+.device.always,
+.device.ringing {
+  opacity: 1;
 }
 
 /* 顶部按钮带凹槽暗示（还原实体机顶边） */
@@ -322,6 +336,7 @@ body {
 /* ---- 自定义时长输入 ---- */
 
 .dur {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -330,6 +345,54 @@ body {
   font-size: 11.5px;
   line-height: 22px;
   user-select: none;
+}
+
+.dur-presets {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%) translateY(-3px);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px;
+  border-radius: 999px;
+  background: rgba(26, 26, 29, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.36);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease, transform 0.12s ease;
+  z-index: 5;
+}
+
+.dur:focus-within .dur-presets {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0);
+}
+
+#controls.running .dur-presets,
+#controls.cycle .dur-presets {
+  display: none;
+}
+
+.dur-presets .preset {
+  border: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: transparent;
+  color: #e4e4e0;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.dur-presets .preset:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
 }
 
 .dur input {
@@ -387,3 +450,91 @@ body {
 
 .device.anim-start { animation: anim-swing 0.55s ease-in-out; }
 .device.anim-finish { animation: anim-ring 0.7s ease-in-out; }
+
+/* ---- 深色炭黑机身主题 ---- */
+
+:root[data-theme="dark"] .device {
+  background: linear-gradient(180deg, #323338 0%, #26272b 54%, #1c1d21 100%);
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 -2px 4px rgba(0, 0, 0, 0.45),
+    0 3px 8px rgba(0, 0, 0, 0.36),
+    0 12px 26px rgba(0, 0, 0, 0.48);
+}
+
+:root[data-theme="dark"] .device::before {
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.08) 12%, rgba(255, 255, 255, 0.08) 88%, transparent 100%);
+}
+
+:root[data-theme="dark"] .bar {
+  background: linear-gradient(180deg, #1b1c20 0%, #15161a 100%);
+  border-color: rgba(255, 255, 255, 0.06);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.58),
+    0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+:root[data-theme="dark"] .seg {
+  background: linear-gradient(180deg, #27282e, #212227);
+  box-shadow: inset 0 0 1px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme="dark"] .seg.on {
+  background: linear-gradient(180deg, #e0e3df 0%, #c1c6c0 48%, #9ea49d 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    0 0 3px rgba(220, 230, 220, 0.2);
+}
+
+:root[data-theme="dark"] .seg.warn {
+  background: linear-gradient(180deg, #e05e5e 0%, #b43939 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 210, 210, 0.4),
+    0 0 6px rgba(224, 94, 94, 0.65);
+}
+
+:root[data-theme="dark"] .bar.rest .seg.on {
+  background: linear-gradient(180deg, #6ac986 0%, #48a366 48%, #347d4c 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(210, 255, 225, 0.38),
+    0 0 3px rgba(106, 201, 134, 0.25);
+}
+
+:root[data-theme="dark"] .bar.long-rest .seg.on {
+  background: linear-gradient(180deg, #6ab8db 0%, #4892b5 48%, #32708f 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(210, 240, 255, 0.38),
+    0 0 3px rgba(106, 184, 219, 0.25);
+}
+
+:root[data-theme="dark"] .lcd {
+  background: linear-gradient(180deg, #1b221c 0%, #141a15 100%);
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.62),
+    0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+:root[data-theme="dark"] .lcd::after {
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 44%);
+}
+
+:root[data-theme="dark"] .digits {
+  color: #cfe0c4;
+  text-shadow: 0 0 8px rgba(186, 218, 168, 0.22);
+}
+
+:root[data-theme="dark"] .digits.ghost {
+  color: rgba(188, 212, 176, 0.075);
+  text-shadow: none;
+}
+
+:root[data-theme="dark"] .phase,
+:root[data-theme="dark"] .hm-tag {
+  color: rgba(207, 224, 196, 0.68);
+}
+
+:root[data-theme="dark"] .lcd.running .phase::before {
+  background: rgba(130, 216, 150, 0.85);
+}

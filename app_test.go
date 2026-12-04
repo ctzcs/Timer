@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
@@ -138,5 +140,40 @@ func TestCombinedFS(t *testing.T) {
 		if _, err := cfs.Open(bad); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("Open(%q) err = %v, want fs.ErrNotExist", bad, err)
 		}
+	}
+}
+
+func TestWindowSizeForScale(t *testing.T) {
+	if w, h := windowSizeForScale(80); w != 456 || h != 136 {
+		t.Errorf("80%% = (%d,%d), want (456,136)", w, h)
+	}
+	if w, h := windowSizeForScale(100); w != 560 || h != 164 {
+		t.Errorf("100%% = (%d,%d), want (560,164)", w, h)
+	}
+	if w, h := windowSizeForScale(115); w != 644 || h != 190 {
+		t.Errorf("115%% = (%d,%d), want (644,190)", w, h)
+	}
+}
+
+func TestChecksumParsingAndVerify(t *testing.T) {
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "timer-v0.3.0-windows-amd64.zip")
+	payload := []byte("release-zip-bytes")
+	if err := os.WriteFile(zipPath, payload, 0o644); err != nil {
+		t.Fatalf("write zip: %v", err)
+	}
+	sum := sha256.Sum256(payload)
+	hexSum := hex.EncodeToString(sum[:])
+
+	manifest := []byte("deadbeef  other.zip\n" + hexSum + "  *timer-v0.3.0-windows-amd64.zip\n")
+	got, ok := parseChecksumForFile(manifest, "timer-v0.3.0-windows-amd64.zip")
+	if !ok || got != hexSum {
+		t.Fatalf("parseChecksumForFile = (%q, %v), want (%q, true)", got, ok, hexSum)
+	}
+	if err := verifyFileSHA256(zipPath, got); err != nil {
+		t.Errorf("verifyFileSHA256 valid failed: %v", err)
+	}
+	if err := verifyFileSHA256(zipPath, "0000000000000000000000000000000000000000000000000000000000000000"); err == nil {
+		t.Errorf("expected checksum mismatch error")
 	}
 }

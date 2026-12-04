@@ -8,7 +8,16 @@ const AudioPlayer = window.TimerAudio;
 const el = {
   title: document.getElementById("t-settings"),
   language: document.getElementById("t-language"),
+  themeLabel: document.getElementById("t-theme"),
+  themeSel: document.getElementById("theme"),
+  scaleLabel: document.getElementById("t-scale"),
+  scaleSel: document.getElementById("scale"),
+  opacityLabel: document.getElementById("t-opacity"),
+  opacityRange: document.getElementById("opacity"),
+  opacityVal: document.getElementById("opacityVal"),
   sound: document.getElementById("t-sound"),
+  notifyLabel: document.getElementById("t-notify"),
+  notifyChk: document.getElementById("notify"),
   anim: document.getElementById("t-anim"),
   onTop: document.getElementById("t-ontop"),
   autoStart: document.getElementById("t-autostart"),
@@ -74,16 +83,44 @@ let pendingUpdate = null; // 检查到的更新（含 url、latest）
 let dragState = null; // 进行中的拖动 { finish(save) }，全局只允许一个
 let hasInvalidSchedule = false; // 课表存在临时非法行时不落盘、不被广播覆盖
 let lastCycle = { work: 45, rest: 10, longEvery: 0, longRest: 15, auto: true };
+let currentTheme = "light";
 let currentRingtoneUrl = "";
 let currentRingtoneName = "";
 let previewing = false;
+const systemDarkMQ = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+function applyTheme(t) {
+  currentTheme = t === "dark" || t === "system" ? t : "light";
+  const resolved = currentTheme === "system" && systemDarkMQ && systemDarkMQ.matches ? "dark" : (currentTheme === "dark" ? "dark" : "light");
+  document.documentElement.dataset.theme = resolved;
+}
+
+if (systemDarkMQ && typeof systemDarkMQ.addEventListener === "function") {
+  systemDarkMQ.addEventListener("change", () => {
+    if (currentTheme === "system") applyTheme("system");
+  });
+}
 
 function applyTexts(d) {
   document.title = d.settings;
   document.documentElement.lang = currentLang;
   el.title.textContent = d.settings;
   el.language.textContent = d.language;
+  el.themeLabel.textContent = d.themeLabel;
+  el.scaleLabel.textContent = d.scaleLabel;
+  el.opacityLabel.textContent = d.opacityLabel;
   el.sound.textContent = d.sound;
+  el.notifyLabel.textContent = d.notifyLabel;
+  for (const opt of el.themeSel.options) {
+    if (opt.value === "light") opt.textContent = d.themeLight;
+    else if (opt.value === "dark") opt.textContent = d.themeDark;
+    else if (opt.value === "system") opt.textContent = d.themeSystem;
+  }
+  for (const opt of el.scaleSel.options) {
+    if (opt.value === "80") opt.textContent = d.scaleCompact;
+    else if (opt.value === "100") opt.textContent = d.scaleNormal;
+    else if (opt.value === "115") opt.textContent = d.scaleLarge;
+  }
   el.anim.textContent = d.anim;
   el.onTop.textContent = d.onTop;
   el.autoStart.textContent = d.autoStart;
@@ -169,7 +206,8 @@ function applyState(s) {
   currentRingtoneName = s.ringtoneName || "";
   const d = window.TimerI18N.pick(currentLang);
   applyTexts(d);
-  el.ver.textContent = "v" + (s.version || "0.2.5");
+  applyTheme(s.theme || "light");
+  el.ver.textContent = "v" + (s.version || "0.3.0");
 
   lastCycle = {
     work: s.cycleWork > 0 ? s.cycleWork : 45,
@@ -181,6 +219,15 @@ function applyState(s) {
 
   // 避免回显覆盖正在进行的交互
   if (document.activeElement !== el.lang) el.lang.value = currentLang;
+  if (document.activeElement !== el.themeSel) el.themeSel.value = currentTheme;
+  if (document.activeElement !== el.scaleSel) {
+    el.scaleSel.value = String(s.scale === 80 || s.scale === 115 ? s.scale : 100);
+  }
+  if (document.activeElement !== el.opacityRange) {
+    const op = Number.isFinite(Number(s.opacity)) ? Math.min(100, Math.max(40, Math.round(Number(s.opacity)))) : 100;
+    el.opacityRange.value = op;
+    el.opacityVal.textContent = op + "%";
+  }
   if (document.activeElement !== el.alarmSel) el.alarmSel.value = s.alarm || "loop";
   if (document.activeElement !== el.ringtoneSel) {
     el.ringtoneSel.value = (s.ringtone === "custom" && !currentRingtoneUrl) ? "chime" : (s.ringtone || "chime");
@@ -197,6 +244,7 @@ function applyState(s) {
   if (document.activeElement !== el.cycleLongEvery) el.cycleLongEvery.value = lastCycle.longEvery;
   el.cycleAutoChk.checked = lastCycle.auto;
   el.soundChk.checked = s.sound !== false;
+  el.notifyChk.checked = s.notify !== false;
   el.soundGroup.classList.toggle("muted", !el.soundChk.checked);
   if (!el.soundChk.checked) stopPreview();
   el.animChk.checked = s.anim !== false;
@@ -481,7 +529,6 @@ function togglePreview() {
     ringtone: el.ringtoneSel.value,
     ringtoneUrl: currentRingtoneUrl,
     volume: vol,
-    maxMs: 8000,
     onEnded: () => {
       previewing = false;
       updatePreviewBtn();
@@ -529,6 +576,25 @@ async function init() {
     inMyGo
       ? window.mygo.call("Timer.SetLang", el.lang.value).catch((e) => console.error(e))
       : saveLocalPatch({ lang: el.lang.value }));
+  el.themeSel.addEventListener("change", () =>
+    inMyGo
+      ? window.mygo.call("Timer.SetTheme", el.themeSel.value).catch((e) => console.error(e))
+      : saveLocalPatch({ theme: el.themeSel.value }));
+  el.scaleSel.addEventListener("change", () => {
+    const sc = parseInt(el.scaleSel.value, 10) || 100;
+    return inMyGo
+      ? window.mygo.call("Timer.SetScale", sc).catch((e) => console.error(e))
+      : saveLocalPatch({ scale: sc });
+  });
+  el.opacityRange.addEventListener("input", () => {
+    el.opacityVal.textContent = el.opacityRange.value + "%";
+  });
+  el.opacityRange.addEventListener("change", () => {
+    const op = Math.min(100, Math.max(40, parseInt(el.opacityRange.value, 10) || 100));
+    return inMyGo
+      ? window.mygo.call("Timer.SetOpacity", op).catch((e) => console.error(e))
+      : saveLocalPatch({ opacity: op });
+  });
   el.alarmSel.addEventListener("change", () =>
     inMyGo
       ? window.mygo.call("Timer.SetAlarm", el.alarmSel.value).catch((e) => console.error(e))
@@ -541,6 +607,7 @@ async function init() {
   });
   el.volumeRange.addEventListener("input", () => {
     el.volVal.textContent = el.volumeRange.value + "%";
+    if (previewing) AudioPlayer.setLiveVolume(parseInt(el.volumeRange.value, 10));
   });
   el.volumeRange.addEventListener("change", () => {
     const vol = Math.min(100, Math.max(1, parseInt(el.volumeRange.value, 10) || 80));
@@ -577,6 +644,10 @@ async function init() {
       ? window.mygo.call("Timer.SetSound", el.soundChk.checked).catch((e) => console.error(e))
       : saveLocalPatch({ sound: el.soundChk.checked });
   });
+  el.notifyChk.addEventListener("change", () =>
+    inMyGo
+      ? window.mygo.call("Timer.SetNotify", el.notifyChk.checked).catch((e) => console.error(e))
+      : saveLocalPatch({ notify: el.notifyChk.checked }));
   el.animChk.addEventListener("change", () =>
     inMyGo
       ? window.mygo.call("Timer.SetAnim", el.animChk.checked).catch((e) => console.error(e))
@@ -600,7 +671,8 @@ async function init() {
     applyState(await window.mygo.call("Timer.LoadSettings"));
   } else {
     const demo = Object.assign({
-      version: "0.2.5", lang: "zh-CN", sound: true, anim: true, alwaysOnTop: true, autoStart: false,
+      version: "0.3.0", lang: "zh-CN", theme: "light", opacity: 100, scale: 100,
+      sound: true, notify: true, anim: true, alwaysOnTop: true, autoStart: false,
       alarm: "loop", ringtone: "chime", ringtoneUrl: "", ringtoneName: "", volume: 80,
       mode: "cycle", cycleWork: 45, cycleRest: 10, cycleLongEvery: 4, cycleLongRest: 15,
       cycleAuto: true,

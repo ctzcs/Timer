@@ -46,6 +46,8 @@ jobs:
         run: |
           $zip = "timer-${env:GITHUB_REF_NAME}-windows-amd64.zip"
           Compress-Archive -Path timer.exe, README.md, README.zh-CN.md -DestinationPath $zip
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zip" | Out-File -FilePath checksums.txt -Encoding ascii
           "ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Extract release notes
@@ -70,6 +72,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "$ZIP" \
+          gh release create "$GITHUB_REF_NAME" "$ZIP" checksums.txt \
             --title "$GITHUB_REF_NAME" --notes-file notes.md \
-            || gh release upload "$GITHUB_REF_NAME" "$ZIP" --clobber
+            || gh release upload "$GITHUB_REF_NAME" "$ZIP" checksums.txt --clobber

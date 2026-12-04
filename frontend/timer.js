@@ -13,11 +13,13 @@ const BLINK_WARN_SEC = 10; // 最后 N 秒末段闪红
 const Engine = window.TimerEngine;
 const AudioPlayer = window.TimerAudio;
 
+const stage = document.getElementById("stage");
 const bar = document.getElementById("bar");
 const lcd = document.getElementById("lcd");
 const digitsEl = document.getElementById("digits");
 const controls = document.getElementById("controls");
 const minsInput = document.getElementById("mins");
+const durPresets = document.getElementById("durPresets");
 const unitEl = document.getElementById("unit");
 const durWrap = document.getElementById("durWrap");
 const device = document.getElementById("device");
@@ -61,8 +63,15 @@ let alarmSetting = "loop"; // once / 10 / 30 / loop
 let ringtone = "chime";    // chime / bell / soft / digital / custom
 let ringtoneUrl = "";      // 自定义音频 URL
 let volume = 80;           // 1-100
+let theme = "light";       // light / dark / system
+let opacity = 100;         // 40-100
+let scale = 100;           // 80 / 100 / 115
+let notifyOn = true;       // 到点桌面通知
 let animOn = true;         // 动态效果开关
 let lastWakeupTs = -1;     // 避免重复下发相同的唤醒时间戳
+let lastTrayTip = null;    // 避免每秒重复调用 IPC
+let currentRuleRange = ""; // 当前课表时段起止（用于 hover tooltip）
+const systemDarkMQ = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 
 // ---- MyGo IPC（带浏览器降级） ----
 
@@ -71,7 +80,8 @@ const inMyGo = typeof window.mygo !== "undefined" && !!window.mygo.call;
 function lsDefaults() {
   return {
     minutes: 30, sound: true, alwaysOnTop: true, autoStart: false, lang: "zh-CN",
-    alarm: "loop", ringtone: "chime", ringtoneUrl: "", volume: 80, anim: true,
+    alarm: "loop", ringtone: "chime", ringtoneUrl: "", volume: 80,
+    theme: "light", opacity: 100, scale: 100, notify: true, anim: true,
     mode: "countdown", cycleWork: 45, cycleRest: 10, cycleLongEvery: 0, cycleLongRest: 15,
     cycleAuto: true, schedule: [],
   };
@@ -123,11 +133,24 @@ function joinPhase(slot, now) {
   phaseKind = slot.kind || slot.phase;
   phaseRound = slot.round || 0;
   phaseTotalRounds = slot.totalRounds || 0;
+  currentRuleRange = slot.ruleStart && slot.ruleEnd ? `${slot.ruleStart}–${slot.ruleEnd}` : "";
   doneDay = 0;
   pausedAt = 0;
   endTs = slot.endTs;
   totalSec = Math.max(1, (slot.endTs - now) / 1000);
   remainSec = totalSec;
+}
+
+function applyTheme(t) {
+  theme = t === "dark" || t === "system" ? t : "light";
+  const resolved = theme === "system" && systemDarkMQ && systemDarkMQ.matches ? "dark" : (theme === "dark" ? "dark" : "light");
+  document.documentElement.dataset.theme = resolved;
+}
+
+if (systemDarkMQ && typeof systemDarkMQ.addEventListener === "function") {
+  systemDarkMQ.addEventListener("change", () => {
+    if (theme === "system") applyTheme("system");
+  });
 }
 
 // ---- 文案与状态应用 ----
@@ -177,6 +200,12 @@ function applyState(s) {
   }
   animOn = s.anim !== false;
   if (!animOn) stopDeviceAnim();
+  notifyOn = s.notify !== false;
+  applyTheme(s.theme || "light");
+  opacity = Number.isFinite(Number(s.opacity)) ? Math.min(100, Math.max(40, Math.round(Number(s.opacity)))) : 100;
+  device.style.setProperty("--idle-opacity", (opacity / 100).toFixed(2));
+  scale = s.scale === 80 || s.scale === 115 ? s.scale : 100;
+  if (stage) stage.style.setProperty("--scale", (scale / 100).toFixed(2));
 
   const newMode = s.mode === "cycle" ? "cycle" : "countdown";
   const newWork = s.cycleWork > 0 ? s.cycleWork : cycleWork;
@@ -205,6 +234,7 @@ function applyState(s) {
     phaseKind = "idle";
     phaseRound = 0;
     phaseTotalRounds = 0;
+    currentRuleRange = "";
     doneDay = 0;
     endTs = 0;
     cycleOrigin = 0;
@@ -272,6 +302,7 @@ function render() {
   lcd.classList.toggle("running", running);
   lcd.classList.toggle("paused", !running && !finished && remainSec < totalSec);
   lcd.classList.toggle("finished", finished);
+  device.classList.toggle("ringing", finished);
   controls.classList.toggle("running", running);
 
   // 相位徽标：循环模式显示 工作（含轮次）/ 休息 / 长休息 / 今日完成
@@ -291,6 +322,38 @@ function render() {
   }
   phaseEl.textContent = badge;
   lcd.classList.toggle("phased", !!badge);
+
+  // 循环模式活跃时，在 hover tooltip 里补充当前时段与切点钟点
+  if (mode === "cycle" && badge && endTs > 0 && phase !== "done") {
+    const dt = new Date(endTs);
+    const endHM = String(dt.getHours()).padStart(2, "0") + ":" + String(dt.getMinutes()).padStart(2, "0");
+    const parts = [badge];
+    if (currentRuleRange) parts.push(currentRuleRange);
+    parts.push(`${d.tipUntil} ${endHM}`);
+    bar.title = parts.join(" · ");
+  } else {
+    bar.title = mode === "cycle" ? d.barTipCycle : d.barTip;
+  }
+
+  syncTrayTip(formatted.text, badge);
+}
+
+function syncTrayTip(timeText, badge) {
+  if (!inMyGo) return;
+  const tip = running ? (badge ? `${badge} ${timeText}` : timeText) : "";
+  if (tip === lastTrayTip) return;
+  lastTrayTip = tip;
+  ipc("UpdateTrayTip", tip);
+}
+
+function sendNotify(kind) {
+  if (!notifyOn || !inMyGo) return;
+  const d = window.TimerI18N.pick(lang);
+  let body = d.notifyDoneTitle;
+  if (kind === "workEnd") body = d.notifyWorkEnd;
+  else if (kind === "restEnd") body = d.notifyRestEnd;
+  else if (kind === "dayDone") body = d.notifyDayDone;
+  ipc("Notify", "", body);
 }
 
 // ---- 到点铃音与动态效果 ----
@@ -363,6 +426,7 @@ function checkDue() {
       syncWakeup();
       playDeviceAnim("finish"); // 到点：铃声式抖动
       startAlarm();
+      sendNotify("done");
     }
   }
   render();
@@ -377,17 +441,20 @@ function tick() {
 
 // cyclePhaseEnd 一个相位走完：按课表进下一段（自动），或响铃等待确认（手动）。
 function cyclePhaseEnd() {
+  const prevPhase = phase;
   const now = Date.now();
   const slot = scheduleAt(now);
   if (!slot || slot.phase === "done" || slot.endTs <= now) {
     dayComplete();
     return;
   }
+  const notifyKind = prevPhase === "work" ? "workEnd" : "restEnd";
   if (cycleAuto) {
     // 上下课铃：单响一声随即自动进入下一段。
     // 不走铃声循环设置——下一段已经开始，持续响铃会盖过它。
     playDeviceAnim("finish");
     playTransitionChime();
+    sendNotify(notifyKind);
     joinPhase(slot, now);
     syncWakeup();
   } else {
@@ -396,6 +463,7 @@ function cyclePhaseEnd() {
     syncWakeup();
     playDeviceAnim("finish");
     startAlarm();
+    sendNotify(notifyKind);
   }
 }
 
@@ -406,11 +474,13 @@ function dayComplete() {
   phaseKind = "done";
   phaseRound = 0;
   phaseTotalRounds = 0;
+  currentRuleRange = "";
   doneDay = Engine.dayStartOf(Date.now());
   remainSec = 0; // 收工显示干净的 00.00（跳过触发时残留上一步余数）
   syncWakeup();
   playDeviceAnim("finish");
   startAlarm(); // 今日收工按铃声设置响
+  sendNotify("dayDone");
   render();
 }
 
@@ -602,6 +672,7 @@ function reset() {
     phaseKind = "idle";
     phaseRound = 0;
     phaseTotalRounds = 0;
+    currentRuleRange = "";
     doneDay = 0;
     totalSec = remainSec = 0;
     endTs = cycleOrigin = pausedAt = 0;
@@ -658,6 +729,17 @@ minsInput.addEventListener("keydown", (e) => {
   e.stopPropagation(); // 输入时不触发全局快捷键
 });
 minsInput.addEventListener("blur", commitMinutes);
+
+if (durPresets) {
+  durPresets.addEventListener("mousedown", (e) => {
+    const btn = e.target.closest("[data-min]");
+    if (!btn || running || mode === "cycle") return;
+    e.preventDefault();
+    cancelMinsEdit = false;
+    setMinutes(parseInt(btn.dataset.min, 10));
+    minsInput.blur();
+  });
+}
 
 controls.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-act]");

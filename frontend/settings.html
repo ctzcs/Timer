@@ -51,6 +51,29 @@
               <option value="ru">Русский</option>
             </select>
           </div>
+          <div class="row">
+            <label id="t-theme" for="theme">外观主题</label>
+            <select id="theme">
+              <option value="light"></option>
+              <option value="dark"></option>
+              <option value="system"></option>
+            </select>
+          </div>
+          <div class="row">
+            <label id="t-scale" for="scale">机身尺寸</label>
+            <select id="scale">
+              <option value="80"></option>
+              <option value="100"></option>
+              <option value="115"></option>
+            </select>
+          </div>
+          <div class="row">
+            <label id="t-opacity" for="opacity">闲置透明度</label>
+            <div class="vol-wrap">
+              <input type="range" id="opacity" min="40" max="100" value="100" />
+              <span class="vol-val" id="opacityVal">100%</span>
+            </div>
+          </div>
           <label class="row chk">
             <span id="t-anim">动态效果</span>
             <input type="checkbox" class="switch" id="anim" />
@@ -83,6 +106,10 @@
           <label class="row chk">
             <span id="t-sound">启用提示音</span>
             <input type="checkbox" class="switch" id="sound" />
+          </label>
+          <label class="row chk">
+            <span id="t-notify">到点系统通知</span>
+            <input type="checkbox" class="switch" id="notify" />
           </label>
         </div>
 

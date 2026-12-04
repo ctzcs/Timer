@@ -6,7 +6,8 @@
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <div class="device" id="device">
+  <div class="stage" id="stage">
+    <div class="device" id="device">
     <div class="bar" id="bar"></div>
     <div class="lcd" id="lcd">
       <span class="digits ghost">88.88</span>
@@ -19,6 +20,13 @@
       <button class="ctl ctl-mode" data-act="mode">∞</button>
       <span class="dur" id="durWrap">
         <input id="mins" inputmode="numeric" maxlength="2" value="30" /><span id="unit">分</span>
+        <div class="dur-presets" id="durPresets">
+          <button type="button" class="preset" data-min="5">5</button>
+          <button type="button" class="preset" data-min="15">15</button>
+          <button type="button" class="preset" data-min="25">25</button>
+          <button type="button" class="preset" data-min="45">45</button>
+          <button type="button" class="preset" data-min="60">60</button>
+        </div>
       </span>
       <span class="ctl-gap"></span>
       <button class="ctl" data-act="m5">−5</button>
@@ -58,6 +66,7 @@
         </svg>
       </button>
     </div>
+  </div>
   </div>
   <script src="./i18n.js"></script>
   <script src="./engine.js"></script>

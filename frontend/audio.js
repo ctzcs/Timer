@@ -280,6 +280,10 @@
 
     const startSynthLoop = (preset) => {
       if (token !== activeToken) return;
+      if (loopTimer) {
+        clearInterval(loopTimer);
+        loopTimer = null;
+      }
       const first = playSynthPreset(preset, volume);
       const intervalMs = first ? first.intervalMs : 3500;
       loopTimer = setInterval(() => {
@@ -319,10 +323,23 @@
     startSynthLoop(ringtone);
   }
 
+  function setLiveVolume(volume) {
+    const vol = clampVol(volume);
+    if (activeMedia) {
+      try { activeMedia.volume = vol; } catch {}
+    }
+    for (const ch of activeChimes) {
+      try {
+        ch.master.gain.setTargetAtTime(vol, ch.ctx.currentTime, 0.015);
+      } catch {}
+    }
+  }
+
   root.TimerAudio = {
     ensureContext,
     playOnce,
     startAlarm,
+    setLiveVolume,
     stop,
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);

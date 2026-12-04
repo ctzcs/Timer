@@ -6,7 +6,9 @@ package main
 
 import (
 	"archive/zip"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,8 +17,10 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
+	urlpath "path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -53,6 +57,10 @@ type UIState struct {
 	RingtoneName   string      `json:"ringtoneName"`
 	RingtoneURL    string      `json:"ringtoneUrl"`
 	Volume         int         `json:"volume"`
+	Theme          string      `json:"theme"`
+	Opacity        int         `json:"opacity"`
+	Scale          int         `json:"scale"`
+	Notify         bool        `json:"notify"`
 	Anim           bool        `json:"anim"`
 	Mode           string      `json:"mode"`
 	CycleWork      int         `json:"cycleWork"`
@@ -146,6 +154,7 @@ type timerApp struct {
 	updateStaged bool // 已下载好新版本，退出后换文件重启
 	wakeupTarget int64
 	wakeupStop   chan struct{}
+	trayStatus   string
 	prefs        Prefs
 }
 
@@ -190,6 +199,18 @@ func (t *timerApp) snapshot() UIState {
 	if vol < 1 || vol > 100 {
 		vol = 80
 	}
+	theme := p.Theme
+	if !themes[theme] {
+		theme = "light"
+	}
+	opacity := p.Opacity
+	if opacity < 40 || opacity > 100 {
+		opacity = 100
+	}
+	scale := p.Scale
+	if !scales[scale] {
+		scale = 100
+	}
 	return UIState{
 		Version:        appVersion,
 		Minutes:        p.Minutes,
@@ -202,6 +223,10 @@ func (t *timerApp) snapshot() UIState {
 		RingtoneName:   ringtoneName,
 		RingtoneURL:    ringtoneURL,
 		Volume:         vol,
+		Theme:          theme,
+		Opacity:        opacity,
+		Scale:          scale,
+		Notify:         p.Notify,
 		Anim:           p.Anim,
 		Mode:           mode,
 		CycleWork:      p.CycleWork,
@@ -248,9 +273,7 @@ func (t *timerApp) syncState() {
 	if tray != nil && menu != nil {
 		tray.SetMenu(menu)
 	}
-	if tray != nil {
-		tray.SetToolTip(l.title)
-	}
+	t.refreshTrayTip()
 	if win != nil {
 		win.SetTitle(l.title)
 	}
@@ -360,6 +383,125 @@ func (t *timerApp) SetAlarm(mode string) {
 // OpenSettings 打开或前置设置窗口（供主界面控制条调用）。
 func (t *timerApp) OpenSettings() {
 	t.openSettings()
+}
+
+func (t *timerApp) refreshTrayTip() {
+	t.mu.Lock()
+	tray := t.tray
+	lang := t.prefs.Lang
+	status := t.trayStatus
+	t.mu.Unlock()
+	if tray == nil {
+		return
+	}
+	tip := i18n(lang).title
+	if status != "" {
+		tip = tip + " · " + status
+	}
+	tray.SetToolTip(tip)
+}
+
+// UpdateTrayTip 更新托盘悬停提示中的实时倒计时摘要（空串恢复默认标题）。
+func (t *timerApp) UpdateTrayTip(status string) {
+	status = strings.TrimSpace(status)
+	runes := []rune(status)
+	if len(runes) > 48 {
+		status = string(runes[:48])
+	}
+	t.mu.Lock()
+	if t.trayStatus == status {
+		t.mu.Unlock()
+		return
+	}
+	t.trayStatus = status
+	t.mu.Unlock()
+	t.refreshTrayTip()
+}
+
+// SetTheme 切换外观主题（light / dark / system）。
+func (t *timerApp) SetTheme(theme string) {
+	if !themes[theme] {
+		return
+	}
+	t.mu.Lock()
+	t.prefs.Theme = theme
+	t.mu.Unlock()
+	t.persistPrefs()
+	t.syncState()
+}
+
+// SetOpacity 设置非悬停闲置透明度（40–100）。
+func (t *timerApp) SetOpacity(v int) {
+	if v < 40 {
+		v = 40
+	} else if v > 100 {
+		v = 100
+	}
+	t.mu.Lock()
+	t.prefs.Opacity = v
+	t.mu.Unlock()
+	t.persistPrefs()
+	t.syncState()
+}
+
+// SetScale 切换机身尺寸档位（80 / 100 / 115）。
+func (t *timerApp) SetScale(scale int) {
+	if !scales[scale] {
+		return
+	}
+	t.mu.Lock()
+	t.prefs.Scale = scale
+	win := t.win
+	t.mu.Unlock()
+	if win != nil {
+		w, h := windowSizeForScale(scale)
+		win.SetSize(w, h)
+		ensureWindowOnScreen(win)
+	}
+	t.persistPrefs()
+	t.syncState()
+}
+
+// SetNotify 开关到点桌面通知。
+func (t *timerApp) SetNotify(v bool) {
+	t.mu.Lock()
+	t.prefs.Notify = v
+	t.mu.Unlock()
+	t.persistPrefs()
+	t.syncState()
+}
+
+// Notify 弹出系统桌面通知（Silent=true，由内置/自定义铃声负责发声）。
+func (t *timerApp) Notify(title, body string) {
+	t.mu.Lock()
+	enabled := t.prefs.Notify
+	lang := t.prefs.Lang
+	t.mu.Unlock()
+	if !enabled || !mygo.NotificationsSupported() {
+		return
+	}
+	if strings.TrimSpace(title) == "" {
+		title = i18n(lang).title
+	}
+	n := mygo.NewNotification(mygo.NotificationOptions{
+		ID:     "timer-alarm",
+		Title:  title,
+		Body:   body,
+		Silent: true,
+	})
+	n.OnClick(func() {
+		t.mu.Lock()
+		win := t.win
+		t.mu.Unlock()
+		if win != nil {
+			ensureWindowOnScreen(win)
+			win.Show()
+			win.Focus()
+		}
+	})
+	if err := n.Show(); err != nil {
+		log.Printf("show notification: %v", err)
+	}
 }
 
 // SetRingtone 切换内置或自定义铃声。
@@ -842,6 +984,11 @@ func (t *timerApp) ApplyUpdate(url string) error {
 		return err
 	}
 
+	if err := verifyUpdateZipChecksum(client, url, zipPath); err != nil {
+		os.Remove(zipPath)
+		return err
+	}
+
 	// 从包里解出 timer.exe
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -892,6 +1039,93 @@ func (t *timerApp) ApplyUpdate(url string) error {
 	t.mu.Unlock()
 	t.Quit() // 退出后 main 里换文件重启
 	return nil
+}
+
+func windowSizeForScale(scale int) (int, int) {
+	switch scale {
+	case 80:
+		return 456, 136
+	case 115:
+		return 644, 190
+	default:
+		return 560, 164
+	}
+}
+
+func parseChecksumForFile(content []byte, filename string) (string, bool) {
+	for _, line := range strings.Split(string(content), "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 {
+			continue
+		}
+		hash := strings.ToLower(fields[0])
+		if len(hash) != 64 {
+			continue
+		}
+		if _, err := hex.DecodeString(hash); err != nil {
+			continue
+		}
+		name := strings.TrimPrefix(fields[1], "*")
+		if name == filename || urlpath.Base(name) == filename {
+			return hash, true
+		}
+	}
+	return "", false
+}
+
+func verifyFileSHA256(filePath, expectedHex string) error {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(got, strings.TrimSpace(expectedHex)) {
+		return fmt.Errorf("checksum mismatch: got %s, want %s", got, expectedHex)
+	}
+	return nil
+}
+
+func verifyUpdateZipChecksum(client *http.Client, zipURL, zipPath string) error {
+	u, err := neturl.Parse(zipURL)
+	if err != nil {
+		return nil
+	}
+	zipName := urlpath.Base(u.Path)
+	u.Path = urlpath.Join(urlpath.Dir(u.Path), "checksums.txt")
+	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil
+	}
+	c := &http.Client{Timeout: 15 * time.Second}
+	if client != nil && client.Transport != nil {
+		c.Transport = client.Transport
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		log.Printf("skip checksum check: %v", err)
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil // 旧版本无 checksums.txt 时兼容放行
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return nil
+	}
+	expected, ok := parseChecksumForFile(body, zipName)
+	if !ok {
+		return nil
+	}
+	return verifyFileSHA256(zipPath, expected)
 }
 
 func (t *timerApp) updatePending() bool {
@@ -1023,11 +1257,12 @@ func (t *timerApp) openSettings() {
 // ---- 窗口与托盘 ----
 
 func createWindow(start Prefs) {
+	w, h := windowSizeForScale(start.Scale)
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:         i18n(start.Lang).title,
 		URL:           "/",
-		Width:         560,
-		Height:        164,
+		Width:         w,
+		Height:        h,
 		Frameless:     true,
 		Transparent:   true,
 		DisableShadow: true, // 阴影由页面内 CSS 绘制，避免 DWM 矩形阴影穿帮
@@ -1142,6 +1377,18 @@ func (t *timerApp) applySetFlag(kv string) {
 		if n, err := strconv.Atoi(val); err == nil {
 			t.SetVolume(n)
 		}
+	case "theme":
+		t.SetTheme(val)
+	case "opacity":
+		if n, err := strconv.Atoi(val); err == nil {
+			t.SetOpacity(n)
+		}
+	case "scale":
+		if n, err := strconv.Atoi(val); err == nil {
+			t.SetScale(n)
+		}
+	case "notify":
+		t.SetNotify(val == "on" || val == "true" || val == "1")
 	case "anim":
 		t.SetAnim(val == "on" || val == "true" || val == "1")
 	case "mode":

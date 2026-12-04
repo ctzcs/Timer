@@ -12,9 +12,9 @@ Built on [MyGo](https://github.com/egoist/mygo) (Go + system WebView2). Pure Go 
 
 ## Features by layer
 
-- **Top bar (appears on hover, high-frequency actions)**: mode toggle (∞/1×), custom duration input, ±1/±5 minutes, start/pause, skip phase (cycle mode), reset, hide to tray
-- **Tray (low-frequency toggles + entry point)**: show/hide, always on top, sound, launch at login, Settings…
-- **Settings window** (opened from the tray's "Settings…"): two-pane layout with a sidebar — **General** (language, alarm duration, sound, animations, always on top, launch at login, software updates with one-click check → download → auto-swap & restart) and **Timetable** (timer mode, work/break lengths, daily timetable editor)
+- **Top bar (appears on hover, high-frequency actions)**: mode toggle (∞/1×), custom duration input (with quick presets `5 / 15 / 25 / 45 / 60`), ±1/±5 minutes, start/pause, skip phase (cycle mode), reset, settings shortcut, hide to tray
+- **Tray (low-frequency toggles + live progress)**: live remaining time in tooltip, show/hide, always on top, sound, launch at login, Settings…, quit
+- **Settings window** (opened from the tray or top-bar gear button): three-pane sidebar — **General** (language, light/dark/system theme, widget size 80%/100%/115%, idle opacity, animations, always on top, launch at login, software updates with SHA256-verified one-click check → download → auto-swap & restart), **Sound** (sound toggle, desktop notifications, 4 built-in ringtone presets + custom audio import up to 20 MB with instant preview, volume slider, alarm duration), and **Timetable** (timer mode, work/break/long-break lengths, daily timetable editor)
 
 ![Settings](assets/preview-settings.png)
 
@@ -38,10 +38,12 @@ All three layers share a single piece of state (Go is the single source of truth
 
 - **Frameless transparent window**, rounded body with a soft shadow; always on top by default, no taskbar entry
 - Close/Esc hides to tray; **launch at login** writes to the current user's Run registry key (the checkbox state follows the system)
-- **Position & preference memory**: window position (MyGo StateKey) and duration/sound/on-top/language/alarm duration (`userData/config.json`) are restored across launches
-- **In-app updates**: one-click check against GitHub Releases from the settings window; newer versions are downloaded, swapped in and the app restarts itself; leftovers are cleaned up automatically
+- **Position & preference memory**: window position (MyGo StateKey) and preferences (`userData/config.json`, schema v4 with atomic writes & multi-monitor bounds recovery) are restored across launches
+- **In-app updates**: one-click check against GitHub Releases from the settings window; newer versions are downloaded, SHA256-verified against `checksums.txt`, swapped in, and restarted automatically
+- **Custom ringtones & notifications**: 4 synthesized presets (`chime`, `bell`, `soft`, `digital`) or local `.mp3`/`.wav`/`.ogg`/`.m4a`/`.flac`/`.webm` audio served from `userData/sounds/`, volume control, and optional Windows toast notifications
+- **Themes, scaling & idle opacity**: warm-white light or charcoal dark theme (or follow Windows system), 3 widget scales (`80% / 100% / 115%`), and idle opacity (`40–100%`) restoring to full opacity on hover or alarm ring
 - Single instance: launching again brings the running timer to the front
-- Timing is based on timestamp differences, so it stays accurate after system sleep or throttling; at zero the digits flash and the ascending chime loops — **click the timer (or Space/R) to stop it**; the default is "loop until stopped", changeable in Settings to play once / 10 s / 30 s; the last 10 seconds flash red
+- Timing uses timestamp differences + Go-side deadline wakeups (`ScheduleWakeup` / `due`), so alarms and phase transitions fire on time even while hidden in the tray, occluded, or after sleep; at zero the digits flash and the alarm loops — **click the timer (or Space/R) to stop it**; the last 10 seconds flash red
 - **Animations**: a pendulum-like sway when the timer starts and a ring-style shake with each chime round at zero — toggle in Settings
 
 ## Usage
@@ -78,18 +80,24 @@ The frontend lives in `frontend/` (plain static files, no build step): `i18n.js`
 ### Structure
 
 ```
-main.go            MyGo windows (frameless/transparent/on-top), tray, settings window, state events, single instance
-prefs.go           Preference persistence: config.json read/write, schema-version migration chain, validation
+main.go            MyGo windows (frameless/transparent/on-top), tray, settings window, custom audio serving, notifications, state/due events
+prefs.go           Preference persistence: config.json atomic write, schema-version migration chain, validation
 prefs_test.go      Tests for the persistence layer (legacy configs, migration, clamping)
+app_test.go        Tests for atomic writes, semver comparison, display bounds, custom audio FS, SHA256 verification
 version.go         App version (rewritten automatically by CI on tag push)
 frontend/
   index.html       Main timer UI
-  settings.html    Settings window (General / Timetable two-pane layout)
+  settings.html    Settings window (General / Sound / Timetable three-pane layout)
   i18n.js          Multilingual dictionary (Chinese/English/Japanese/Russian)
-  style.css        Body / bar / LCD / controls styling
-  settings.css     Settings window styling
-  timer.js         Timer logic & interactions, schedule engine, state sync
+  engine.js        Pure timer formatting & timetable engine
+  audio.js         Shared Web Audio preset synthesizer & custom audio player
+  style.css        Body / bar / LCD / controls / dark theme styling
+  settings.css     Settings window light/dark styling
+  timer.js         Timer logic & interactions, timetable runner, state sync
+  settings.js      Settings window logic, ringtone preview & timetable editor
   fonts/           DSEG7 Classic font (MIT)
+tools/
+  engine_test.js   Node unit tests for frontend/engine.js
 assets/tray.png    Tray icon; also the source for the embedded exe icon
 assets/timer.ico   Multi-size icon generated from tray.png (`python tools/make_icon.py`)
 rsrc_windows_amd64.syso  Windows resource embedding the exe icon (`go run github.com/akavel/rsrc@latest -ico assets/timer.ico -o rsrc_windows_amd64.syso`; picked up by `go build` automatically)
@@ -104,6 +112,11 @@ rsrc_windows_amd64.syso  Windows resource embedding the exe icon (`go run github
 ./timer.exe --shot-settings out.png        # Capture the settings window page
 ./timer.exe --set sound=off                # Toggle switches externally: sound|pin|autostart=on|off
 ./timer.exe --set lang=en                  # Switch language: zh-CN|en|ja|ru
+./timer.exe --set theme=dark               # Switch theme: light|dark|system
+./timer.exe --set scale=80                 # Widget size: 80|100|115
+./timer.exe --set opacity=75               # Idle opacity: 40-100
+./timer.exe --set ringtone=bell            # Ringtone: chime|bell|soft|digital|custom
+./timer.exe --set volume=80                # Volume: 1-100
 ./timer.exe --set alarm=loop               # Alarm duration: once|10|30|loop
 ./timer.exe --set mode=cycle               # Timer mode: countdown|cycle
 ./timer.exe --set cyclework=1              # Cycle work length in minutes (cyclerest likewise)

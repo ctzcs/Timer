@@ -67,6 +67,26 @@ func TestParseV2MigratesToV3(t *testing.T) {
 	if p.Ringtone != "chime" || p.Volume != 80 {
 		t.Errorf("v2→v3 默认值不对: %+v", p)
 	}
+	if p.Theme != "light" || p.Opacity != 100 || p.Scale != 100 || !p.Notify {
+		t.Errorf("v3→v4 默认值不对: %+v", p)
+	}
+}
+
+func TestParseV3MigratesToV4(t *testing.T) {
+	data := []byte(`{"version": 3, "minutes": 25, "ringtone": "bell", "volume": 65}`)
+	p, err := parsePrefs(data)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if p.Version != schemaVersion {
+		t.Errorf("Version = %d, want %d", p.Version, schemaVersion)
+	}
+	if p.Ringtone != "bell" || p.Volume != 65 {
+		t.Errorf("v3 原有字段被改动: %+v", p)
+	}
+	if p.Theme != "light" || p.Opacity != 100 || p.Scale != 100 || !p.Notify {
+		t.Errorf("v3→v4 默认值不对: %+v", p)
+	}
 }
 
 func TestParseClampsBadValues(t *testing.T) {
@@ -78,6 +98,10 @@ func TestParseClampsBadValues(t *testing.T) {
 	  "ringtoneFile": "../secret.mp3",
 	  "ringtoneName": "secret.mp3",
 	  "volume": 200,
+	  "theme": "neon",
+	  "opacity": 10,
+	  "scale": 150,
+	  "notify": false,
 	  "mode": "banana",
 	  "cycleWork": 0,
 	  "cycleRest": 1000,
@@ -96,6 +120,9 @@ func TestParseClampsBadValues(t *testing.T) {
 	if p.Ringtone != "chime" || p.RingtoneFile != "" || p.RingtoneName != "" || p.Volume != 80 {
 		t.Errorf("铃声/音量钳位失败: %+v", p)
 	}
+	if p.Theme != "light" || p.Opacity != 100 || p.Scale != 100 {
+		t.Errorf("主题/透明度/缩放钳位失败: %+v", p)
+	}
 	if p.Mode != modeCountdown || p.CycleWork != 45 || p.CycleRest != 10 {
 		t.Errorf("循环参数钳位失败: %+v", p)
 	}
@@ -103,7 +130,7 @@ func TestParseClampsBadValues(t *testing.T) {
 		t.Errorf("长休息钳位失败: %+v", p)
 	}
 	// 明确写了 false 的要保留
-	if p.CycleAuto || p.Anim {
+	if p.CycleAuto || p.Anim || p.Notify {
 		t.Errorf("明确关闭被覆盖成开启: %+v", p)
 	}
 }
@@ -114,7 +141,7 @@ func TestParseMissingBoolDefaultsOn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if !p.Anim || !p.CycleAuto {
+	if !p.Anim || !p.CycleAuto || !p.Notify {
 		t.Errorf("缺省开关应为开启: %+v", p)
 	}
 }
