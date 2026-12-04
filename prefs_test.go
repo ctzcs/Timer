@@ -50,6 +50,23 @@ func TestParseV1MigratesToV2(t *testing.T) {
 	if p.Mode != modeCycle || p.CycleWork != 45 {
 		t.Errorf("原有字段被改动: %+v", p)
 	}
+	if p.Ringtone != "chime" || p.Volume != 80 {
+		t.Errorf("v2→v3 铃声默认值不对: %+v", p)
+	}
+}
+
+func TestParseV2MigratesToV3(t *testing.T) {
+	data := []byte(`{"version": 2, "minutes": 30, "sound": true, "lang": "en"}`)
+	p, err := parsePrefs(data)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if p.Version != schemaVersion {
+		t.Errorf("Version = %d, want %d", p.Version, schemaVersion)
+	}
+	if p.Ringtone != "chime" || p.Volume != 80 {
+		t.Errorf("v2→v3 默认值不对: %+v", p)
+	}
 }
 
 func TestParseClampsBadValues(t *testing.T) {
@@ -57,6 +74,10 @@ func TestParseClampsBadValues(t *testing.T) {
 	  "minutes": 500,
 	  "lang": "xx",
 	  "alarm": "nope",
+	  "ringtone": "custom",
+	  "ringtoneFile": "../secret.mp3",
+	  "ringtoneName": "secret.mp3",
+	  "volume": 200,
 	  "mode": "banana",
 	  "cycleWork": 0,
 	  "cycleRest": 1000,
@@ -71,6 +92,9 @@ func TestParseClampsBadValues(t *testing.T) {
 	}
 	if p.Minutes != 30 || p.Lang != "zh-CN" || p.Alarm != "loop" {
 		t.Errorf("基础钳位失败: %+v", p)
+	}
+	if p.Ringtone != "chime" || p.RingtoneFile != "" || p.RingtoneName != "" || p.Volume != 80 {
+		t.Errorf("铃声/音量钳位失败: %+v", p)
 	}
 	if p.Mode != modeCountdown || p.CycleWork != 45 || p.CycleRest != 10 {
 		t.Errorf("循环参数钳位失败: %+v", p)

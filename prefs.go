@@ -12,13 +12,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo"
 )
 
 // schemaVersion 是 config.json 的结构版本，与 appVersion 无关。
 // 改配置结构时 +1，并在 migrations 里注册对应迁移函数。
-const schemaVersion = 2
+const schemaVersion = 3
 
 // 计时模式：单次倒计时 / 循环作息。
 const (
@@ -41,6 +42,25 @@ var cycleModes = map[string]bool{modeCountdown: true, modeCycle: true}
 
 var ruleTypes = map[string]bool{ruleCycle: true, ruleBreak: true}
 
+var ringtonePresets = map[string]bool{
+	"chime":   true,
+	"bell":    true,
+	"soft":    true,
+	"digital": true,
+	"custom":  true,
+}
+
+var allowedAudioExts = map[string]bool{
+	".mp3":  true,
+	".wav":  true,
+	".ogg":  true,
+	".m4a":  true,
+	".flac": true,
+	".webm": true,
+}
+
+const maxRingtoneBytes = 20 * 1024 * 1024
+
 var defaultAnim = true
 var defaultCycleAuto = true
 
@@ -53,37 +73,43 @@ type CycleRule struct {
 
 // Prefs 是持久化到 config.json 的用户偏好（开机自启读系统，不落盘）。
 type Prefs struct {
-	Version    int         `json:"version"`
-	Minutes    int         `json:"minutes"`
-	Sound      bool        `json:"sound"`
-	AlwaysOnTop bool       `json:"alwaysOnTop"`
-	Lang       string      `json:"lang"`
-	Alarm      string      `json:"alarm"`
-	Anim       bool        `json:"anim"`
-	Mode       string      `json:"mode"`
-	CycleWork  int         `json:"cycleWork"` // 循环段内工作时长（分钟）
-	CycleRest  int         `json:"cycleRest"` // 循环段内休息时长（分钟）
-	CycleLongEvery int     `json:"cycleLongEvery"` // 每工作 N 轮安排一次长休息，0=不启用
-	CycleLongRest  int     `json:"cycleLongRest"`  // 长休息时长（分钟）
-	CycleAuto  bool        `json:"cycleAuto"` // 相位结束自动进入下一段
-	Schedule   []CycleRule `json:"schedule"`  // 每日时间表，顺序即用户排列（行可拖动调整）
+	Version        int         `json:"version"`
+	Minutes        int         `json:"minutes"`
+	Sound          bool        `json:"sound"`
+	AlwaysOnTop    bool        `json:"alwaysOnTop"`
+	Lang           string      `json:"lang"`
+	Alarm          string      `json:"alarm"`
+	Ringtone       string      `json:"ringtone"`
+	RingtoneFile   string      `json:"ringtoneFile"`
+	RingtoneName   string      `json:"ringtoneName"`
+	Volume         int         `json:"volume"`
+	Anim           bool        `json:"anim"`
+	Mode           string      `json:"mode"`
+	CycleWork      int         `json:"cycleWork"`      // 循环段内工作时长（分钟）
+	CycleRest      int         `json:"cycleRest"`      // 循环段内休息时长（分钟）
+	CycleLongEvery int         `json:"cycleLongEvery"` // 每工作 N 轮安排一次长休息，0=不启用
+	CycleLongRest  int         `json:"cycleLongRest"`  // 长休息时长（分钟）
+	CycleAuto      bool        `json:"cycleAuto"`      // 相位结束自动进入下一段
+	Schedule       []CycleRule `json:"schedule"`       // 每日时间表，顺序即用户排列（行可拖动调整）
 }
 
 func defaultPrefs() Prefs {
 	return Prefs{
-		Version:     schemaVersion,
-		Minutes:     30,
-		Sound:       true,
-		AlwaysOnTop: true,
-		Lang:        "zh-CN",
-		Alarm:       "loop",
-		Anim:        defaultAnim,
-		Mode:        modeCountdown,
-		CycleWork:   45,
-		CycleRest:   10,
+		Version:        schemaVersion,
+		Minutes:        30,
+		Sound:          true,
+		AlwaysOnTop:    true,
+		Lang:           "zh-CN",
+		Alarm:          "loop",
+		Ringtone:       "chime",
+		Volume:         80,
+		Anim:           defaultAnim,
+		Mode:           modeCountdown,
+		CycleWork:      45,
+		CycleRest:      10,
 		CycleLongEvery: 0, // 默认不启用，升级用户行为不变
 		CycleLongRest:  15,
-		CycleAuto:   defaultCycleAuto,
+		CycleAuto:      defaultCycleAuto,
 	}
 }
 
@@ -92,6 +118,7 @@ func defaultPrefs() Prefs {
 var migrations = map[int]func(*Prefs){
 	1: migrateV0toV1,
 	2: migrateV1toV2,
+	3: migrateV2toV3,
 }
 
 // migrateV0toV1：0.1.x 旧格式（无 version 字段）→ v1（新增循环作息字段）。
@@ -102,6 +129,10 @@ func migrateV0toV1(_ *Prefs) {}
 // migrateV1toV2：0.2.0 的 v1 → v2（新增长休息字段）。
 // CycleLongEvery 默认 0（不启用），升级用户的工作/休息节奏保持不变。
 func migrateV1toV2(_ *Prefs) {}
+
+// migrateV2toV3：0.2.4 的 v2 → v3（新增自定义铃声与音量字段）。
+// 新字段从 defaultPrefs 拿到默认值，旧用户保持经典三音铃声与 80% 音量。
+func migrateV2toV3(_ *Prefs) {}
 
 // parsePrefs 解析并规范化配置字节流：跑迁移链到当前版本，再做钳位与白名单校验。
 // 任何坏值都以默认值兜底，绝不让应用起不来。解析彻底失败返回错误，由调用方备份原文件。
@@ -142,6 +173,16 @@ func sanitizePrefs(p *Prefs) {
 	}
 	if !alarmModes[p.Alarm] {
 		p.Alarm = "loop"
+	}
+	if !safeAudioFilename(p.RingtoneFile) {
+		p.RingtoneFile = ""
+		p.RingtoneName = ""
+	}
+	if !ringtonePresets[p.Ringtone] || (p.Ringtone == "custom" && p.RingtoneFile == "") {
+		p.Ringtone = "chime"
+	}
+	if p.Volume < 1 || p.Volume > 100 {
+		p.Volume = 80
 	}
 	if !cycleModes[p.Mode] {
 		p.Mode = modeCountdown
@@ -199,6 +240,23 @@ func prefsPath() string {
 		return ""
 	}
 	return filepath.Join(dir, "config.json")
+}
+
+func soundsDir() string {
+	dir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil || dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "sounds")
+}
+
+// safeAudioFilename 确保自定义音频文件名仅为单层安全文件名且属于允许的音频扩展名。
+func safeAudioFilename(name string) bool {
+	if name == "" || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(name))
+	return allowedAudioExts[ext]
 }
 
 func readPrefs() (Prefs, error) {

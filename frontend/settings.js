@@ -1,8 +1,9 @@
-// 设置窗口：语言 + 计时模式/循环作息/课表 + 提示音/置顶/自启。
+// 设置窗口：通用设置 + 声音与自定义铃声 + 每日时间表。
 // 状态以 Go 为唯一事实源：任何一处改动后 Go 广播 state 事件，本页据此重渲染。
 "use strict";
 
 const inMyGo = typeof window.mygo !== "undefined" && !!window.mygo.call;
+const AudioPlayer = window.TimerAudio;
 
 const el = {
   title: document.getElementById("t-settings"),
@@ -15,15 +16,33 @@ const el = {
   update: document.getElementById("t-update"),
   lang: document.getElementById("lang"),
   soundChk: document.getElementById("sound"),
+  soundGroup: document.getElementById("soundGroup"),
   animChk: document.getElementById("anim"),
   onTopChk: document.getElementById("ontop"),
   autoStartChk: document.getElementById("autostart"),
   alarmSel: document.getElementById("alarm"),
+  ringtoneLabel: document.getElementById("t-ringtone"),
+  ringtoneSel: document.getElementById("ringtone"),
+  previewBtn: document.getElementById("previewBtn"),
+  volumeLabel: document.getElementById("t-volume"),
+  volumeRange: document.getElementById("volume"),
+  volVal: document.getElementById("volVal"),
+  customFileLabel: document.getElementById("t-custom-file"),
+  pickRingtoneBtn: document.getElementById("pickRingtone"),
+  clearRingtoneBtn: document.getElementById("clearRingtone"),
+  customName: document.getElementById("customName"),
+  customErr: document.getElementById("customErr"),
   updBtn: document.getElementById("upd"),
   updStatus: document.getElementById("upd-status"),
   ver: document.querySelector(".ver"),
   navGeneral: document.getElementById("t-nav-general"),
+  navSound: document.getElementById("t-nav-sound"),
   navTimetable: document.getElementById("t-nav-timetable"),
+  secAppearance: document.getElementById("t-sec-appearance"),
+  secBehavior: document.getElementById("t-sec-behavior"),
+  secAudio: document.getElementById("t-sec-audio"),
+  secCustom: document.getElementById("t-sec-custom"),
+  secCycle: document.getElementById("t-sec-cycle"),
   // 循环作息
   modeLabel: document.getElementById("t-mode"),
   cycleWorkLabel: document.getElementById("t-cycle-work"),
@@ -55,6 +74,9 @@ let pendingUpdate = null; // 检查到的更新（含 url、latest）
 let dragState = null; // 进行中的拖动 { finish(save) }，全局只允许一个
 let hasInvalidSchedule = false; // 课表存在临时非法行时不落盘、不被广播覆盖
 let lastCycle = { work: 45, rest: 10, longEvery: 0, longRest: 15, auto: true };
+let currentRingtoneUrl = "";
+let currentRingtoneName = "";
+let previewing = false;
 
 function applyTexts(d) {
   document.title = d.settings;
@@ -67,10 +89,31 @@ function applyTexts(d) {
   el.autoStart.textContent = d.autoStart;
   el.alarm.textContent = d.alarm;
   el.update.textContent = d.update;
+  el.navGeneral.textContent = d.navGeneral;
+  el.navSound.textContent = d.navSound;
+  el.navTimetable.textContent = d.navTimetable;
+  el.secAppearance.textContent = d.secAppearance;
+  el.secBehavior.textContent = d.secBehavior;
+  el.secAudio.textContent = d.secAudio;
+  el.secCustom.textContent = d.secCustomRingtone;
+  el.secCycle.textContent = d.secCycleParams;
+  // 声音与铃声
+  el.ringtoneLabel.textContent = d.ringtoneLabel;
+  el.volumeLabel.textContent = d.volumeLabel;
+  el.customFileLabel.textContent = d.customFileLabel;
+  el.pickRingtoneBtn.textContent = d.chooseFile;
+  el.clearRingtoneBtn.textContent = d.clearFile;
+  for (const opt of el.ringtoneSel.options) {
+    if (opt.value === "chime") opt.textContent = d.ringChime;
+    else if (opt.value === "bell") opt.textContent = d.ringBell;
+    else if (opt.value === "soft") opt.textContent = d.ringSoft;
+    else if (opt.value === "digital") opt.textContent = d.ringDigital;
+    else if (opt.value === "custom") opt.textContent = d.ringCustom;
+  }
+  updatePreviewBtn();
+  updateCustomFileUI(d);
   // 循环作息
   el.modeLabel.textContent = d.modeLabel;
-  el.navGeneral.textContent = d.navGeneral;
-  el.navTimetable.textContent = d.navTimetable;
   el.cycleWorkLabel.textContent = d.cycleWork;
   el.cycleRestLabel.textContent = d.cycleRest;
   el.cycleLongRestLabel.textContent = d.cycleLongRest;
@@ -84,12 +127,10 @@ function applyTexts(d) {
   el.schedTitle.textContent = d.schedTitle;
   el.schedHint.textContent = d.schedEmpty;
   el.schedAdd.textContent = d.schedAdd;
-  // 模式选项文案随语言刷新（value 不变）
   for (const opt of el.modeSel.options) {
     if (opt.value === "countdown") opt.textContent = d.modeCountdown;
     else if (opt.value === "cycle") opt.textContent = d.modeCycle;
   }
-  // 铃声时长选项文案随语言刷新（value 不变）
   for (const opt of el.alarmSel.options) {
     if (opt.value === "once") opt.textContent = d.alarmOnce;
     else if (opt.value === "10") opt.textContent = d.alarm10;
@@ -98,12 +139,37 @@ function applyTexts(d) {
   }
 }
 
+function updatePreviewBtn() {
+  const d = window.TimerI18N.pick(currentLang);
+  el.previewBtn.textContent = previewing ? d.previewStop : d.previewPlay;
+  el.previewBtn.classList.toggle("playing", previewing);
+}
+
+function stopPreview() {
+  if (!previewing) return;
+  previewing = false;
+  AudioPlayer.stop();
+  updatePreviewBtn();
+}
+
+function updateCustomFileUI(d) {
+  const hasFile = !!currentRingtoneUrl;
+  const customOpt = el.ringtoneSel.querySelector('option[value="custom"]');
+  if (customOpt) customOpt.disabled = !hasFile;
+  el.clearRingtoneBtn.style.display = hasFile ? "" : "none";
+  el.customName.classList.toggle("has-file", hasFile);
+  el.customName.textContent = hasFile ? (currentRingtoneName || d.ringCustom) : d.noCustomFile;
+  el.customName.title = hasFile ? currentRingtoneName : "";
+}
+
 function applyState(s) {
   if (!s) return;
   currentLang = s.lang || "zh-CN";
+  currentRingtoneUrl = s.ringtoneUrl || "";
+  currentRingtoneName = s.ringtoneName || "";
   const d = window.TimerI18N.pick(currentLang);
   applyTexts(d);
-  el.ver.textContent = "v" + (s.version || "0.2.4");
+  el.ver.textContent = "v" + (s.version || "0.2.5");
 
   lastCycle = {
     work: s.cycleWork > 0 ? s.cycleWork : 45,
@@ -116,6 +182,14 @@ function applyState(s) {
   // 避免回显覆盖正在进行的交互
   if (document.activeElement !== el.lang) el.lang.value = currentLang;
   if (document.activeElement !== el.alarmSel) el.alarmSel.value = s.alarm || "loop";
+  if (document.activeElement !== el.ringtoneSel) {
+    el.ringtoneSel.value = (s.ringtone === "custom" && !currentRingtoneUrl) ? "chime" : (s.ringtone || "chime");
+  }
+  if (document.activeElement !== el.volumeRange) {
+    const vol = Number.isFinite(Number(s.volume)) && Number(s.volume) >= 1 ? Math.min(100, Math.round(Number(s.volume))) : 80;
+    el.volumeRange.value = vol;
+    el.volVal.textContent = vol + "%";
+  }
   if (document.activeElement !== el.modeSel) el.modeSel.value = s.mode === "cycle" ? "cycle" : "countdown";
   if (document.activeElement !== el.cycleWork) el.cycleWork.value = lastCycle.work;
   if (document.activeElement !== el.cycleRest) el.cycleRest.value = lastCycle.rest;
@@ -123,6 +197,8 @@ function applyState(s) {
   if (document.activeElement !== el.cycleLongEvery) el.cycleLongEvery.value = lastCycle.longEvery;
   el.cycleAutoChk.checked = lastCycle.auto;
   el.soundChk.checked = s.sound !== false;
+  el.soundGroup.classList.toggle("muted", !el.soundChk.checked);
+  if (!el.soundChk.checked) stopPreview();
   el.animChk.checked = s.anim !== false;
   el.onTopChk.checked = s.alwaysOnTop === true;
   el.autoStartChk.checked = s.autoStart === true;
@@ -138,7 +214,6 @@ function applyState(s) {
 
 // ---- 每日课表编辑器 ----
 
-// renderSchedule 按数据重建课表行。
 function renderSchedule(rules) {
   el.schedList.textContent = "";
   for (const r of rules) el.schedList.appendChild(makeSchedRow(r));
@@ -146,7 +221,6 @@ function renderSchedule(rules) {
   validateScheduleDOM();
 }
 
-// makeSchedRow 生成一行：[拖动手柄] [开始] – [结束] [类型] [删除]。任何改动立即整表保存。
 function makeSchedRow(rule) {
   const d = window.TimerI18N.pick(currentLang);
   const row = document.createElement("div");
@@ -193,21 +267,15 @@ function makeSchedRow(rule) {
   return row;
 }
 
-// dragActive 标记有拖动正在进行：applyState 据此跳过课表重建，
-// 避免上一次保存的广播恰好回来时把正在拖的行换掉。
 let dragActive = false;
 
-// makeDraggable 手柄拖动排序：按住手柄上下拖，越过相邻行中点即交换位置。
-// 收尾有三层兜底——捕获正常时 pointerup 直接到达；捕获被静默释放时
-// lostpointercapture 或 window 级 pointerup 兜住；窗口失焦时强制收尾。
-// 缺了任何一层，行就会停在带 transform 的半途（表现为“卡住”）。
 function makeDraggable(row, grip) {
   grip.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return; // 只响应左键
+    if (e.button !== 0) return;
     e.preventDefault();
-    if (dragState) dragState.finish(false); // 上一次拖动异常残留时先收尾
-    try { grip.setPointerCapture(e.pointerId); } catch { /* 合成事件无活动指针 */ }
-    const step = row.offsetHeight + 5; // 行高 + 行距
+    if (dragState) dragState.finish(false);
+    try { grip.setPointerCapture(e.pointerId); } catch {}
+    const step = row.offsetHeight + 4;
     let startY = e.clientY;
     let dy = 0;
     let moved = false;
@@ -217,8 +285,6 @@ function makeDraggable(row, grip) {
     const move = (ev) => {
       dy = ev.clientY - startY;
       row.style.transform = `translateY(${dy}px)`;
-      // 交换时必须移动相邻行、绝不能移动被拖行：行离开 DOM 的瞬间
-      // 指针捕获会被隐式释放，拖动要么卡死（收不到 pointerup）、要么提前结束
       if (dy > step / 2) {
         const next = row.nextElementSibling;
         if (next) {
@@ -251,11 +317,10 @@ function makeDraggable(row, grip) {
       grip.removeEventListener("lostpointercapture", lost);
       row.style.transform = "";
       row.classList.remove("dragging");
-      if (save && moved) commitSchedule(); // 顺序变了就整表保存
+      if (save && moved) commitSchedule();
     };
     const up = () => finish(true);
     const cancel = () => finish(false);
-    // 丢捕获时按键通常已松开，按正常收尾处理
     const lost = () => finish(true);
     const blurFinish = () => finish(false);
     grip.addEventListener("pointermove", move);
@@ -267,8 +332,6 @@ function makeDraggable(row, grip) {
   });
 }
 
-// nextSlotDefaults 新增行的默认值：接着最后一行的结束时间开始（列表里始终追加
-// 在末尾），类型与上一行交替（循环↔休息）；若最后一行已到 23:55 后，回退到合理时段确保合法。
 function nextSlotDefaults() {
   const last = el.schedList.lastElementChild;
   if (!last) return { start: "09:00", end: "12:00", type: "cycle" };
@@ -288,7 +351,6 @@ function nextSlotDefaults() {
   };
 }
 
-// validateScheduleDOM 校验课表行（起止合法性与重叠），高亮问题行并刷新提示。
 function validateScheduleDOM() {
   const d = window.TimerI18N.pick(currentLang);
   const rows = Array.from(el.schedList.children);
@@ -323,8 +385,6 @@ function validateScheduleDOM() {
   return { rules, anyInvalid };
 }
 
-// commitSchedule 从 DOM 收集课表整表保存；存在临时非法行（如刚改了开始时间还没改结束时间）
-// 时仅在界面标红提示而不落盘，避免后端 sanitizeSchedule 静默删掉正在编辑的行。
 function commitSchedule() {
   updateSchedHint();
   const { rules, anyInvalid } = validateScheduleDOM();
@@ -344,7 +404,6 @@ function updateSchedHint() {
 
 // ---- 导航分区 ----
 
-// switchPanel 切换左侧导航选中项与右侧显示的分区。
 function switchPanel(name) {
   for (const item of document.querySelectorAll(".nav-item")) {
     item.classList.toggle("active", item.dataset.panel === name);
@@ -378,7 +437,7 @@ async function onCheckUpdate() {
     setUpdStatus("");
     setUpdateUI();
     const info = await window.mygo.call("Timer.CheckUpdate").catch((e) => ({ message: String(e) }));
-    if (updateState !== "checking") return; // 期间状态被外部改动
+    if (updateState !== "checking") return;
     if (info.message) {
       setUpdStatus(d.updateFailed + ": " + info.message, true);
       updateState = "idle";
@@ -404,12 +463,52 @@ async function onCheckUpdate() {
       setUpdateUI();
       return;
     }
-    // 更新已就绪，应用即将退出并自动重启
     setUpdStatus(d.downloading);
   }
 }
 
-// 浏览器调试降级用的本地状态
+// ---- 自定义铃声与试听 ----
+
+function togglePreview() {
+  if (previewing) {
+    stopPreview();
+    return;
+  }
+  previewing = true;
+  updatePreviewBtn();
+  const vol = Math.min(100, Math.max(1, parseInt(el.volumeRange.value, 10) || 80));
+  AudioPlayer.playOnce({
+    ringtone: el.ringtoneSel.value,
+    ringtoneUrl: currentRingtoneUrl,
+    volume: vol,
+    maxMs: 8000,
+    onEnded: () => {
+      previewing = false;
+      updatePreviewBtn();
+    },
+  });
+}
+
+async function onPickRingtone() {
+  el.customErr.textContent = "";
+  if (!inMyGo) return;
+  el.pickRingtoneBtn.disabled = true;
+  try {
+    const res = await window.mygo.call("Timer.PickRingtone");
+    if (res && res.error) {
+      const d = window.TimerI18N.pick(currentLang);
+      el.customErr.textContent = res.error === "file_too_large"
+        ? d.fileTooLarge
+        : `${d.pickFailed}: ${res.error}`;
+    }
+  } catch (e) {
+    const d = window.TimerI18N.pick(currentLang);
+    el.customErr.textContent = `${d.pickFailed}: ${String(e)}`;
+  } finally {
+    el.pickRingtoneBtn.disabled = false;
+  }
+}
+
 function lsLoad() {
   try { return JSON.parse(localStorage.getItem("timer-state")) || {}; }
   catch { return {}; }
@@ -434,6 +533,31 @@ async function init() {
     inMyGo
       ? window.mygo.call("Timer.SetAlarm", el.alarmSel.value).catch((e) => console.error(e))
       : saveLocalPatch({ alarm: el.alarmSel.value }));
+  el.ringtoneSel.addEventListener("change", () => {
+    stopPreview();
+    return inMyGo
+      ? window.mygo.call("Timer.SetRingtone", el.ringtoneSel.value).catch((e) => console.error(e))
+      : saveLocalPatch({ ringtone: el.ringtoneSel.value });
+  });
+  el.volumeRange.addEventListener("input", () => {
+    el.volVal.textContent = el.volumeRange.value + "%";
+  });
+  el.volumeRange.addEventListener("change", () => {
+    const vol = Math.min(100, Math.max(1, parseInt(el.volumeRange.value, 10) || 80));
+    return inMyGo
+      ? window.mygo.call("Timer.SetVolume", vol).catch((e) => console.error(e))
+      : saveLocalPatch({ volume: vol });
+  });
+  el.previewBtn.addEventListener("click", togglePreview);
+  el.pickRingtoneBtn.addEventListener("click", onPickRingtone);
+  el.clearRingtoneBtn.addEventListener("click", () => {
+    stopPreview();
+    el.customErr.textContent = "";
+    return inMyGo
+      ? window.mygo.call("Timer.ClearCustomRingtone").catch((e) => console.error(e))
+      : saveLocalPatch({ ringtone: "chime", ringtoneUrl: "", ringtoneName: "" });
+  });
+
   el.modeSel.addEventListener("change", () =>
     inMyGo
       ? window.mygo.call("Timer.SetMode", el.modeSel.value).catch((e) => console.error(e))
@@ -447,10 +571,12 @@ async function init() {
     el.schedList.appendChild(makeSchedRow(nextSlotDefaults()));
     commitSchedule();
   });
-  el.soundChk.addEventListener("change", () =>
-    inMyGo
+  el.soundChk.addEventListener("change", () => {
+    if (!el.soundChk.checked) stopPreview();
+    return inMyGo
       ? window.mygo.call("Timer.SetSound", el.soundChk.checked).catch((e) => console.error(e))
-      : saveLocalPatch({ sound: el.soundChk.checked }));
+      : saveLocalPatch({ sound: el.soundChk.checked });
+  });
   el.animChk.addEventListener("change", () =>
     inMyGo
       ? window.mygo.call("Timer.SetAnim", el.animChk.checked).catch((e) => console.error(e))
@@ -464,6 +590,8 @@ async function init() {
       ? window.mygo.call("Timer.SetAutoStart", el.autoStartChk.checked).catch((e) => console.error(e))
       : saveLocalPatch({ autoStart: el.autoStartChk.checked }));
 
+  window.addEventListener("beforeunload", stopPreview);
+
   if (inMyGo) {
     el.updBtn.addEventListener("click", () => onCheckUpdate().catch((e) => console.error(e)));
     if (typeof window.mygo.on === "function") {
@@ -471,10 +599,10 @@ async function init() {
     }
     applyState(await window.mygo.call("Timer.LoadSettings"));
   } else {
-    // 浏览器调试：给一份带课表的样例，便于单独调样式和交互
     const demo = Object.assign({
-      version: "0.2.4", lang: "zh-CN", sound: true, anim: true, alwaysOnTop: true, autoStart: false,
-      alarm: "loop", mode: "cycle", cycleWork: 45, cycleRest: 10, cycleLongEvery: 4, cycleLongRest: 15,
+      version: "0.2.5", lang: "zh-CN", sound: true, anim: true, alwaysOnTop: true, autoStart: false,
+      alarm: "loop", ringtone: "chime", ringtoneUrl: "", ringtoneName: "", volume: 80,
+      mode: "cycle", cycleWork: 45, cycleRest: 10, cycleLongEvery: 4, cycleLongRest: 15,
       cycleAuto: true,
       schedule: [
         { start: "09:00", end: "12:00", type: "cycle" },
@@ -486,7 +614,6 @@ async function init() {
   }
 }
 
-// commitCycle 保存工作/休息/长休息参数与自动切换开关，空值或越界即时钳位并回写输入框。
 function commitCycle() {
   const clamp = (input, min, max, fallback) => {
     const n = parseInt(input.value, 10);

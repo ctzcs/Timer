@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"os/exec"
@@ -41,21 +42,53 @@ var trayIcon []byte
 
 // UIState 是发给前端的完整状态。
 type UIState struct {
-	Version     string      `json:"version"`
-	Minutes     int         `json:"minutes"`
-	Sound       bool        `json:"sound"`
-	AlwaysOnTop bool        `json:"alwaysOnTop"`
-	AutoStart   bool        `json:"autoStart"`
-	Lang        string      `json:"lang"`
-	Alarm       string      `json:"alarm"`
-	Anim        bool        `json:"anim"`
-	Mode        string      `json:"mode"`
-	CycleWork   int         `json:"cycleWork"`
-	CycleRest   int         `json:"cycleRest"`
-	CycleLongEvery int      `json:"cycleLongEvery"`
-	CycleLongRest  int      `json:"cycleLongRest"`
-	CycleAuto   bool        `json:"cycleAuto"`
-	Schedule    []CycleRule `json:"schedule"`
+	Version        string      `json:"version"`
+	Minutes        int         `json:"minutes"`
+	Sound          bool        `json:"sound"`
+	AlwaysOnTop    bool        `json:"alwaysOnTop"`
+	AutoStart      bool        `json:"autoStart"`
+	Lang           string      `json:"lang"`
+	Alarm          string      `json:"alarm"`
+	Ringtone       string      `json:"ringtone"`
+	RingtoneName   string      `json:"ringtoneName"`
+	RingtoneURL    string      `json:"ringtoneUrl"`
+	Volume         int         `json:"volume"`
+	Anim           bool        `json:"anim"`
+	Mode           string      `json:"mode"`
+	CycleWork      int         `json:"cycleWork"`
+	CycleRest      int         `json:"cycleRest"`
+	CycleLongEvery int         `json:"cycleLongEvery"`
+	CycleLongRest  int         `json:"cycleLongRest"`
+	CycleAuto      bool        `json:"cycleAuto"`
+	Schedule       []CycleRule `json:"schedule"`
+}
+
+// RingtonePickResult 是选择自定义铃声文件的返回结果。
+type RingtonePickResult struct {
+	Cancelled bool   `json:"cancelled"`
+	Name      string `json:"name"`
+	Error     string `json:"error"`
+}
+
+// combinedFS 把内嵌前端资源与用户自定义铃声目录（custom-sound/<file>）合并给 mygo.SetFrontend 使用。
+type combinedFS struct {
+	web         fs.FS
+	soundsDirFn func() string
+}
+
+func (c *combinedFS) Open(name string) (fs.File, error) {
+	if strings.HasPrefix(name, "custom-sound/") {
+		file := strings.TrimPrefix(name, "custom-sound/")
+		if !safeAudioFilename(file) {
+			return nil, fs.ErrNotExist
+		}
+		dir := c.soundsDirFn()
+		if dir == "" {
+			return nil, fs.ErrNotExist
+		}
+		return os.Open(filepath.Join(dir, file))
+	}
+	return c.web.Open(name)
 }
 
 // UpdateInfo 是检查更新的结果。
@@ -77,25 +110,27 @@ var dueEvent = mygo.NewEvent[int64]("due")
 // ---- 界面文案（托盘/窗口标题）----
 
 type labels struct {
-	title     string
-	showHide  string
-	onTop     string
-	sound     string
-	autoStart string
-	settings  string
-	quit      string
+	title           string
+	showHide        string
+	onTop           string
+	sound           string
+	autoStart       string
+	settings        string
+	quit            string
+	pickAudioTitle  string
+	audioFilterName string
 }
 
 func i18n(lang string) labels {
 	switch lang {
 	case "en":
-		return labels{"Desktop Timer", "Show / Hide", "Always on Top", "Sound", "Launch at Login", "Settings…", "Quit"}
+		return labels{"Desktop Timer", "Show / Hide", "Always on Top", "Sound", "Launch at Login", "Settings…", "Quit", "Choose Ringtone Audio", "Audio Files"}
 	case "ja":
-		return labels{"デスクトップタイマー", "表示 / 非表示", "最前面に表示", "サウンド", "サインイン時に起動", "設定…", "終了"}
+		return labels{"デスクトップタイマー", "表示 / 非表示", "最前面に表示", "サウンド", "サインイン時に起動", "設定…", "終了", "アラーム音声を選択", "音声ファイル"}
 	case "ru":
-		return labels{"Таймер", "Показать / скрыть", "Поверх всех окон", "Звук", "Запуск при входе", "Настройки…", "Выход"}
+		return labels{"Таймер", "Показать / скрыть", "Поверх всех окон", "Звук", "Запуск при входе", "Настройки…", "Выход", "Выберите аудиофайл рингтона", "Аудиофайлы"}
 	default:
-		return labels{"桌面计时器", "显示 / 隐藏", "窗口置顶", "提示音", "开机自启", "设置…", "退出"}
+		return labels{"桌面计时器", "显示 / 隐藏", "窗口置顶", "提示音", "开机自启", "设置…", "退出", "选择自定义铃声音频", "音频文件"}
 	}
 }
 
@@ -132,22 +167,49 @@ func (t *timerApp) snapshot() UIState {
 	if !cycleModes[mode] {
 		mode = modeCountdown
 	}
+	ringtone := p.Ringtone
+	if !ringtonePresets[ringtone] {
+		ringtone = "chime"
+	}
+	ringtoneURL := ""
+	ringtoneName := p.RingtoneName
+	if safeAudioFilename(p.RingtoneFile) {
+		if dir := soundsDir(); dir != "" {
+			if _, err := os.Stat(filepath.Join(dir, p.RingtoneFile)); err == nil {
+				ringtoneURL = "/custom-sound/" + p.RingtoneFile
+			}
+		}
+	}
+	if ringtoneURL == "" {
+		ringtoneName = ""
+		if ringtone == "custom" {
+			ringtone = "chime"
+		}
+	}
+	vol := p.Volume
+	if vol < 1 || vol > 100 {
+		vol = 80
+	}
 	return UIState{
-		Version:     appVersion,
-		Minutes:     p.Minutes,
-		Sound:       p.Sound,
-		AlwaysOnTop: p.AlwaysOnTop,
-		AutoStart:   mygo.App.OpenAtLogin(),
-		Lang:        lang,
-		Alarm:       alarm,
-		Anim:        p.Anim,
-		Mode:        mode,
-		CycleWork:   p.CycleWork,
-		CycleRest:   p.CycleRest,
+		Version:        appVersion,
+		Minutes:        p.Minutes,
+		Sound:          p.Sound,
+		AlwaysOnTop:    p.AlwaysOnTop,
+		AutoStart:      mygo.App.OpenAtLogin(),
+		Lang:           lang,
+		Alarm:          alarm,
+		Ringtone:       ringtone,
+		RingtoneName:   ringtoneName,
+		RingtoneURL:    ringtoneURL,
+		Volume:         vol,
+		Anim:           p.Anim,
+		Mode:           mode,
+		CycleWork:      p.CycleWork,
+		CycleRest:      p.CycleRest,
 		CycleLongEvery: p.CycleLongEvery,
 		CycleLongRest:  p.CycleLongRest,
-		CycleAuto:   p.CycleAuto,
-		Schedule:    p.Schedule,
+		CycleAuto:      p.CycleAuto,
+		Schedule:       p.Schedule,
 	}
 }
 
@@ -293,6 +355,140 @@ func (t *timerApp) SetAlarm(mode string) {
 	t.mu.Unlock()
 	t.persistPrefs()
 	t.syncState()
+}
+
+// OpenSettings 打开或前置设置窗口（供主界面控制条调用）。
+func (t *timerApp) OpenSettings() {
+	t.openSettings()
+}
+
+// SetRingtone 切换内置或自定义铃声。
+func (t *timerApp) SetRingtone(preset string) {
+	if !ringtonePresets[preset] {
+		return
+	}
+	t.mu.Lock()
+	if preset == "custom" && !safeAudioFilename(t.prefs.RingtoneFile) {
+		t.mu.Unlock()
+		return
+	}
+	t.prefs.Ringtone = preset
+	t.mu.Unlock()
+	t.persistPrefs()
+	t.syncState()
+}
+
+// SetVolume 设置铃声音量（1–100）。
+func (t *timerApp) SetVolume(vol int) {
+	if vol < 1 {
+		vol = 1
+	} else if vol > 100 {
+		vol = 100
+	}
+	t.mu.Lock()
+	t.prefs.Volume = vol
+	t.mu.Unlock()
+	t.persistPrefs()
+	t.syncState()
+}
+
+// ClearCustomRingtone 删除已导入的自定义铃声并切回默认铃声。
+func (t *timerApp) ClearCustomRingtone() {
+	t.mu.Lock()
+	oldFile := t.prefs.RingtoneFile
+	t.prefs.RingtoneFile = ""
+	t.prefs.RingtoneName = ""
+	if t.prefs.Ringtone == "custom" {
+		t.prefs.Ringtone = "chime"
+	}
+	t.mu.Unlock()
+	if dir := soundsDir(); dir != "" && safeAudioFilename(oldFile) {
+		_ = os.Remove(filepath.Join(dir, oldFile))
+	}
+	t.persistPrefs()
+	t.syncState()
+}
+
+// PickRingtone 打开系统文件选择器导入自定义音频（最大 20 MB）。
+func (t *timerApp) PickRingtone() (RingtonePickResult, error) {
+	t.mu.Lock()
+	sw := t.settingsWin
+	lang := t.prefs.Lang
+	t.mu.Unlock()
+
+	l := i18n(lang)
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent: sw,
+		Title:  l.pickAudioTitle,
+		Filters: []mygo.FileFilter{
+			{Name: l.audioFilterName, Extensions: []string{"mp3", "wav", "ogg", "m4a", "flac", "webm"}},
+		},
+	})
+	if err != nil {
+		return RingtonePickResult{Error: err.Error()}, nil
+	}
+	if len(paths) == 0 {
+		return RingtonePickResult{Cancelled: true}, nil
+	}
+	srcPath := paths[0]
+	ext := strings.ToLower(filepath.Ext(srcPath))
+	if !allowedAudioExts[ext] {
+		return RingtonePickResult{Error: "unsupported audio format"}, nil
+	}
+	info, err := os.Stat(srcPath)
+	if err != nil {
+		return RingtonePickResult{Error: err.Error()}, nil
+	}
+	if info.Size() > maxRingtoneBytes {
+		return RingtonePickResult{Error: "file_too_large"}, nil
+	}
+	dir := soundsDir()
+	if dir == "" {
+		return RingtonePickResult{Error: "sounds directory unavailable"}, nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return RingtonePickResult{Error: err.Error()}, nil
+	}
+	newName := fmt.Sprintf("ringtone-%d%s", time.Now().UnixMilli(), ext)
+	dstPath := filepath.Join(dir, newName)
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return RingtonePickResult{Error: err.Error()}, nil
+	}
+	dst, err := os.Create(dstPath)
+	if err != nil {
+		src.Close()
+		return RingtonePickResult{Error: err.Error()}, nil
+	}
+	_, copyErr := io.Copy(dst, io.LimitReader(src, maxRingtoneBytes+1))
+	src.Close()
+	closeErr := dst.Close()
+	if copyErr != nil {
+		_ = os.Remove(dstPath)
+		return RingtonePickResult{Error: copyErr.Error()}, nil
+	}
+	if closeErr != nil {
+		_ = os.Remove(dstPath)
+		return RingtonePickResult{Error: closeErr.Error()}, nil
+	}
+	// 清理旧的自定义铃声文件，避免占用磁盘
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasPrefix(e.Name(), "ringtone-") && e.Name() != newName {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+
+	displayName := filepath.Base(srcPath)
+	t.mu.Lock()
+	t.prefs.Ringtone = "custom"
+	t.prefs.RingtoneFile = newName
+	t.prefs.RingtoneName = displayName
+	t.mu.Unlock()
+	t.persistPrefs()
+	t.syncState()
+	return RingtonePickResult{Name: displayName}, nil
 }
 
 // SetAnim 开关动态效果。
@@ -797,17 +993,18 @@ func (t *timerApp) openSettings() {
 	t.mu.Unlock()
 
 	opts := mygo.WindowOptions{
-		Title:          i18n(lang).settings,
-		URL:            "/settings.html",
-		Width:          620,
-		Height:         480, // 左导航右内容的两栏布局；窗口可拉伸，右栏内部滚动
+		Title:           i18n(lang).settings,
+		URL:             "/settings.html",
+		Width:           660,
+		Height:          500, // 左导航右内容的两栏卡片布局；窗口可拉伸，右栏内部滚动
 		DisableMinimize: true, // 无任务栏按钮，最小化会“失踪”
-		SkipTaskbar:    true,
+		SkipTaskbar:     true,
 	}
 	if main != nil {
 		opts.Parent = main // 挂在主窗口下，聚焦行为跟随
 	}
 	sw := mygo.NewWindow(opts)
+	sw.SetMinimumSize(560, 420)
 	_ = sw.SetIcon(trayIcon)
 	makeToolWindow(sw.NativeHandle())
 	t.mu.Lock()
@@ -830,7 +1027,7 @@ func createWindow(start Prefs) {
 		Title:         i18n(start.Lang).title,
 		URL:           "/",
 		Width:         560,
-		Height:        150,
+		Height:        164,
 		Frameless:     true,
 		Transparent:   true,
 		DisableShadow: true, // 阴影由页面内 CSS 绘制，避免 DWM 矩形阴影穿帮
@@ -939,6 +1136,12 @@ func (t *timerApp) applySetFlag(kv string) {
 		t.SetLang(val)
 	case "alarm":
 		t.SetAlarm(val)
+	case "ringtone":
+		t.SetRingtone(val)
+	case "volume":
+		if n, err := strconv.Atoi(val); err == nil {
+			t.SetVolume(n)
+		}
 	case "anim":
 		t.SetAnim(val == "on" || val == "true" || val == "1")
 	case "mode":
@@ -999,11 +1202,22 @@ func parseScheduleFlag(s string) []CycleRule {
 func main() {
 	log.SetFlags(log.LstdFlags)
 
+	for ext, typ := range map[string]string{
+		".mp3":  "audio/mpeg",
+		".wav":  "audio/wav",
+		".ogg":  "audio/ogg",
+		".m4a":  "audio/mp4",
+		".flac": "audio/flac",
+		".webm": "audio/webm",
+	} {
+		_ = mime.AddExtensionType(ext, typ)
+	}
+
 	web, err := fs.Sub(frontendFS, "frontend")
 	if err != nil {
 		log.Fatal(err)
 	}
-	mygo.SetFrontend(web)
+	mygo.SetFrontend(&combinedFS{web: web, soundsDirFn: soundsDir})
 	mygo.BindAs("Timer", &app) // 绑定全局实例，窗口/偏好/菜单引用共享
 
 	mygo.App.SetName("DesktopTimer")

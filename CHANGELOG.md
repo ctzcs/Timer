@@ -3,6 +3,19 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.5] - 2026-12-04
+
+### Added
+
+- **Custom ringtones & built-in sound presets**: choose from 4 synthesized presets (`chime`, `bell`, `soft`, `digital`) or import a local audio file (`.mp3`, `.wav`, `.ogg`, `.m4a`, `.flac`, `.webm`, up to 20 MB) served locally from `<userData>/sounds/`, with automatic cleanup of older imports and fallback to `chime` on load failure.
+- **Volume control & instant preview**: configurable volume slider (1–100%) and a Preview/Stop button in Settings, powered by the shared `frontend/audio.js` module. Config schema bumped to v3 (`migrateV2toV3`).
+- **Quick Settings button**: added a Settings (`⚙`) button directly in the floating hover control bar.
+
+### Changed
+
+- **Settings window redesign**: expanded to `660×500` (min `560×420`), reorganized into 3 icon-navigated sections (**General**, **Sound**, **Timetable**), card-based light studio layout, pill toggle switches, and localized labels across all four languages.
+- **Main timer widget polish**: crisp inline SVG hover-bar icons, frosted pill backdrop, taller main window (`164px`) to prevent shadow/hover-bar clipping, distinct teal bar styling for long breaks (`.bar.long-rest`), glass sheen on the LCD, and a pulsing red warning animation on `.seg.warn` during the final 10 seconds.
+
 ## [0.2.4] - 2026-12-04
 
 ### Fixed

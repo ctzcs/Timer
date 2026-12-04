@@ -14,26 +14,54 @@
       <span class="phase" id="phase"></span>
       <span class="hm-tag" id="hmTag"></span>
     </div>
-    <!-- 顶栏只放高频操作：模式、时长、±、开始暂停、跳过、归零、隐藏；开关类设置在托盘/设置窗口 -->
+    <!-- 顶栏：模式、时长、±、开始暂停、跳过、归零、设置、隐藏 -->
     <div class="controls" id="controls">
-      <button class="ctl" data-act="mode">∞</button>
+      <button class="ctl ctl-mode" data-act="mode">∞</button>
       <span class="dur" id="durWrap">
         <input id="mins" inputmode="numeric" maxlength="2" value="30" /><span id="unit">分</span>
       </span>
       <span class="ctl-gap"></span>
       <button class="ctl" data-act="m5">−5</button>
       <button class="ctl" data-act="m1">−1</button>
-      <button class="ctl ctl-main" data-act="toggle">▶</button>
-      <button class="ctl" data-act="skip">»</button>
+      <button class="ctl ctl-main" data-act="toggle">
+        <svg class="ico ico-play" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <path d="M4.5 3.1a.6.6 0 0 1 .9-.52l7.9 4.9a.6.6 0 0 1 0 1.04l-7.9 4.9a.6.6 0 0 1-.9-.52V3.1z"/>
+        </svg>
+        <svg class="ico ico-pause" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <rect x="4" y="3" width="2.8" height="10" rx="1"/>
+          <rect x="9.2" y="3" width="2.8" height="10" rx="1"/>
+        </svg>
+      </button>
+      <button class="ctl" data-act="skip">
+        <svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <path d="M3 3.6a.5.5 0 0 1 .78-.41l5.2 3.56a.5.5 0 0 1 0 .82l-5.2 3.56A.5.5 0 0 1 3 10.72V3.6zm6.5 0a.5.5 0 0 1 .78-.41l4.2 2.88a.5.5 0 0 1 0 .82l-4.2 2.88a.5.5 0 0 1-.78-.41V3.6z"/>
+        </svg>
+      </button>
       <button class="ctl" data-act="p1">+1</button>
       <button class="ctl" data-act="p5">+5</button>
       <span class="ctl-gap"></span>
-      <button class="ctl" data-act="reset">↺</button>
-      <button class="ctl" data-act="hide">✕</button>
+      <button class="ctl" data-act="reset">
+        <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3.2 7.5A4.8 4.8 0 1 1 4.6 11.4"/>
+          <path d="M3.2 4.3v3.2h3.2"/>
+        </svg>
+      </button>
+      <button class="ctl" data-act="settings">
+        <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="2.2"/>
+          <path d="M8 2.2v1.3M8 12.5v1.3M3.9 3.9l.9.9M11.2 11.2l.9.9M2.2 8h1.3M12.5 8h1.3M3.9 12.1l.9-.9M11.2 4.8l.9-.9"/>
+        </svg>
+      </button>
+      <button class="ctl" data-act="hide">
+        <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+          <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>
+        </svg>
+      </button>
     </div>
   </div>
   <script src="./i18n.js"></script>
   <script src="./engine.js"></script>
+  <script src="./audio.js"></script>
   <script src="./timer.js"></script>
 </body>
 </html>

@@ -11,6 +11,7 @@ const SEGMENTS = 30; // 刻度条段数，与实体机一致
 const BLINK_WARN_SEC = 10; // 最后 N 秒末段闪红
 
 const Engine = window.TimerEngine;
+const AudioPlayer = window.TimerAudio;
 
 const bar = document.getElementById("bar");
 const lcd = document.getElementById("lcd");
@@ -22,7 +23,6 @@ const durWrap = document.getElementById("durWrap");
 const device = document.getElementById("device");
 const phaseEl = document.getElementById("phase");
 const hmTagEl = document.getElementById("hmTag");
-const toggleBtn = controls.querySelector('[data-act="toggle"]');
 
 // 段元素
 const segs = [];
@@ -58,10 +58,10 @@ let pausedAt = 0;         // 暂停时间戳（用于无课表自由循环冻结
 let soundOn = true;
 let lang = "zh-CN";
 let alarmSetting = "loop"; // once / 10 / 30 / loop
-let alarmTimer = null;     // 循环响的定时器
-let activeChimes = [];     // 正在发声的 Web Audio 铃音节点，便于立即打断
+let ringtone = "chime";    // chime / bell / soft / digital / custom
+let ringtoneUrl = "";      // 自定义音频 URL
+let volume = 80;           // 1-100
 let animOn = true;         // 动态效果开关
-let beepCtx = null;
 let lastWakeupTs = -1;     // 避免重复下发相同的唤醒时间戳
 
 // ---- MyGo IPC（带浏览器降级） ----
@@ -71,7 +71,7 @@ const inMyGo = typeof window.mygo !== "undefined" && !!window.mygo.call;
 function lsDefaults() {
   return {
     minutes: 30, sound: true, alwaysOnTop: true, autoStart: false, lang: "zh-CN",
-    alarm: "loop", anim: true,
+    alarm: "loop", ringtone: "chime", ringtoneUrl: "", volume: 80, anim: true,
     mode: "countdown", cycleWork: 45, cycleRest: 10, cycleLongEvery: 0, cycleLongRest: 15,
     cycleAuto: true, schedule: [],
   };
@@ -140,8 +140,8 @@ function applyTexts() {
   minsInput.title = d.durTip;
   unitEl.textContent = d.unit;
   for (const [act, key] of [["m5", "actM5"], ["m1", "actM1"], ["toggle", "actToggle"],
-    ["p1", "actP1"], ["p5", "actP5"], ["reset", "actReset"], ["hide", "actHide"],
-    ["skip", "actSkip"], ["mode", "actMode"]]) {
+    ["p1", "actP1"], ["p5", "actP5"], ["reset", "actReset"], ["settings", "actSettings"],
+    ["hide", "actHide"], ["skip", "actSkip"], ["mode", "actMode"]]) {
     const btn = controls.querySelector(`[data-act="${act}"]`);
     if (btn) btn.title = d[key];
   }
@@ -170,6 +170,11 @@ function applyState(s) {
   soundOn = s.sound !== false;
   if (!soundOn) stopAlarm(); // 提示音被关掉时立即静音
   if (s.alarm) alarmSetting = s.alarm;
+  if (s.ringtone) ringtone = s.ringtone;
+  ringtoneUrl = s.ringtoneUrl || "";
+  if (Number.isFinite(Number(s.volume)) && Number(s.volume) >= 1) {
+    volume = Math.min(100, Math.max(1, Math.round(Number(s.volume))));
+  }
   animOn = s.anim !== false;
   if (!animOn) stopDeviceAnim();
 
@@ -261,11 +266,13 @@ function render() {
     segs[i].classList.toggle("on", on);
     segs[i].classList.toggle("warn", on && blinkLast && i === lit - 1);
   }
-  bar.classList.toggle("rest", mode === "cycle" && phase === "rest");
+  bar.classList.toggle("rest", mode === "cycle" && phase === "rest" && phaseKind !== "longRest");
+  bar.classList.toggle("long-rest", mode === "cycle" && phase === "rest" && phaseKind === "longRest");
 
+  lcd.classList.toggle("running", running);
   lcd.classList.toggle("paused", !running && !finished && remainSec < totalSec);
   lcd.classList.toggle("finished", finished);
-  if (toggleBtn) toggleBtn.textContent = running ? "⏸" : "▶";
+  controls.classList.toggle("running", running);
 
   // 相位徽标：循环模式显示 工作（含轮次）/ 休息 / 长休息 / 今日完成
   let badge = "";
@@ -286,64 +293,7 @@ function render() {
   lcd.classList.toggle("phased", !!badge);
 }
 
-// ---- 到点铃音 ----
-// 上行三音琶音两遍 + 收尾长音，总长约 3 秒；双振荡器（基音+倍频）模拟铃声质感。
-
-function ensureAudioContext() {
-  try {
-    beepCtx = beepCtx || new (window.AudioContext || window.webkitAudioContext)();
-    if (beepCtx.state === "suspended") beepCtx.resume().catch(() => {});
-    return beepCtx;
-  } catch {
-    return null;
-  }
-}
-
-function playAlarm() {
-  if (!soundOn) return;
-  const ctx = ensureAudioContext();
-  if (!ctx) return;
-  try {
-    const master = ctx.createGain();
-    master.gain.setValueAtTime(1, ctx.currentTime);
-    master.connect(ctx.destination);
-    const oscs = [];
-
-    const note = (freq, start, dur, peak) => {
-      const t = ctx.currentTime + start;
-      for (const [f, g] of [[freq, peak], [freq * 2, peak * 0.3]]) {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.value = f;
-        gain.gain.setValueAtTime(0.0001, t);
-        gain.gain.exponentialRampToValueAtTime(g, t + 0.015);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-        osc.connect(gain).connect(master);
-        osc.start(t);
-        osc.stop(t + dur + 0.05);
-        oscs.push(osc);
-      }
-    };
-    const G5 = 784, C6 = 1047, E6 = 1319;
-    const seq = [
-      [G5, 0.00, 0.50], [C6, 0.30, 0.50], [E6, 0.60, 0.60],
-      [G5, 1.15, 0.50], [C6, 1.45, 0.50], [E6, 1.75, 0.60],
-      [C6, 2.30, 1.00],
-    ];
-    for (const [f, s, dur] of seq) note(f, s, dur, 0.22);
-
-    const entry = { ctx, master, oscs };
-    activeChimes.push(entry);
-    setTimeout(() => {
-      const idx = activeChimes.indexOf(entry);
-      if (idx >= 0) activeChimes.splice(idx, 1);
-      try { master.disconnect(); } catch {}
-    }, 3600);
-  } catch (e) { /* 无声环境下忽略 */ }
-}
-
-// ---- 动态效果 ----
+// ---- 到点铃音与动态效果 ----
 
 let animCleanupTimer = null;
 
@@ -368,45 +318,29 @@ function stopDeviceAnim() {
 
 device.addEventListener("animationend", stopDeviceAnim);
 
+function playTransitionChime() {
+  if (!soundOn) return;
+  AudioPlayer.playOnce({ ringtone, ringtoneUrl, volume, maxMs: 8000 });
+}
+
 // startAlarm 按设置循环播放铃音：once=一遍；10/30=限定秒数；loop=直到点击停止。
 // 若此时窗口隐藏在托盘，无焦点唤回前台以便用户看到并停止响铃。
 function startAlarm() {
   if (document.hidden && inMyGo) ipc("Reveal");
   if (!soundOn) return;
-  stopAlarm();
-  playAlarm();
-  if (alarmSetting === "once") return;
-  const limitMs = alarmSetting === "loop" ? Infinity : parseInt(alarmSetting, 10) * 1000;
-  const deadline = Date.now() + limitMs;
-  alarmTimer = setInterval(() => {
-    if (!finished || Date.now() >= deadline) {
-      stopAlarm();
-      return;
-    }
-    playDeviceAnim("finish"); // 每轮铃音伴随一次抖动
-    playAlarm(); // 一轮约 3.3 秒，间隔略大于一轮保证不重叠
-  }, 3400);
+  AudioPlayer.startAlarm({
+    ringtone,
+    ringtoneUrl,
+    volume,
+    alarmSetting,
+    onRound: () => {
+      if (finished) playDeviceAnim("finish");
+    },
+  });
 }
 
 function stopAlarm() {
-  if (alarmTimer) {
-    clearInterval(alarmTimer);
-    alarmTimer = null;
-  }
-  const chimes = activeChimes;
-  activeChimes = [];
-  for (const ch of chimes) {
-    try {
-      const now = ch.ctx.currentTime;
-      ch.master.gain.cancelScheduledValues(now);
-      ch.master.gain.setValueAtTime(Math.max(0.0001, ch.master.gain.value), now);
-      ch.master.gain.exponentialRampToValueAtTime(0.0001, now + 0.015);
-      for (const osc of ch.oscs) {
-        try { osc.stop(now + 0.02); } catch {}
-      }
-      setTimeout(() => { try { ch.master.disconnect(); } catch {} }, 40);
-    } catch {}
-  }
+  AudioPlayer.stop();
 }
 
 // ---- 计时循环 ----
@@ -453,7 +387,7 @@ function cyclePhaseEnd() {
     // 上下课铃：单响一声随即自动进入下一段。
     // 不走铃声循环设置——下一段已经开始，持续响铃会盖过它。
     playDeviceAnim("finish");
-    playAlarm();
+    playTransitionChime();
     joinPhase(slot, now);
     syncWakeup();
   } else {
@@ -625,7 +559,7 @@ function commitMinutes() {
 }
 
 function toggleRun() {
-  ensureAudioContext();
+  AudioPlayer.ensureContext();
   if (mode === "cycle") {
     if (finished) {
       if (phase === "done") reset();
@@ -735,6 +669,7 @@ controls.addEventListener("click", (e) => {
     case "p5": nudge(5); break;
     case "toggle": toggleRun(); break;
     case "reset": reset(); break;
+    case "settings": ipc("OpenSettings"); break;
     case "hide": stopAlarm(); ipc("HideToTray"); break;
     case "mode": ipc("SetMode", mode === "countdown" ? "cycle" : "countdown"); break;
     case "skip": skipPhase(); break;

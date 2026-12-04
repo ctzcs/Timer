@@ -9,9 +9,30 @@
   <div class="shell">
     <!-- 左侧：导航列 -->
     <nav class="nav">
-      <h1 id="t-settings">设置</h1>
-      <button class="nav-item active" data-panel="general" id="t-nav-general"></button>
-      <button class="nav-item" data-panel="timetable" id="t-nav-timetable"></button>
+      <div class="nav-brand">
+        <h1 id="t-settings">设置</h1>
+      </div>
+      <button class="nav-item active" data-panel="general">
+        <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="2.1"/>
+          <path d="M8 2.2v1.3M8 12.5v1.3M3.9 3.9l.9.9M11.2 11.2l.9.9M2.2 8h1.3M12.5 8h1.3M3.9 12.1l.9-.9M11.2 4.8l.9-.9"/>
+        </svg>
+        <span id="t-nav-general">通用设置</span>
+      </button>
+      <button class="nav-item" data-panel="sound">
+        <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 6.2h2.6L9.4 3.4v9.2L5.6 9.8H3a.6.6 0 0 1-.6-.6V6.8a.6.6 0 0 1 .6-.6z"/>
+          <path d="M11.5 5.4a3.6 3.6 0 0 1 0 5.2M13.2 3.8a5.8 5.8 0 0 1 0 8.4"/>
+        </svg>
+        <span id="t-nav-sound">声音与铃声</span>
+      </button>
+      <button class="nav-item" data-panel="timetable">
+        <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2.3" y="3" width="11.4" height="10.4" rx="2"/>
+          <path d="M2.3 6.3h11.4M5.4 2v2M10.6 2v2M5.5 9.2h2.2M5.5 11.3h5"/>
+        </svg>
+        <span id="t-nav-timetable">时间表</span>
+      </button>
       <div class="nav-spacer"></div>
       <div class="ver">v</div>
     </nav>
@@ -19,98 +40,153 @@
     <!-- 右侧：当前分区的具体设置 -->
     <main class="panels">
       <section class="panel active" id="panel-general">
-        <div class="row">
-          <label id="t-language" for="lang">语言</label>
-          <select id="lang">
-            <option value="zh-CN">简体中文</option>
-            <option value="en">English</option>
-            <option value="ja">日本語</option>
-            <option value="ru">Русский</option>
-          </select>
+        <div class="sec-title" id="t-sec-appearance">界面与效果</div>
+        <div class="card">
+          <div class="row">
+            <label id="t-language" for="lang">语言</label>
+            <select id="lang">
+              <option value="zh-CN">简体中文</option>
+              <option value="en">English</option>
+              <option value="ja">日本語</option>
+              <option value="ru">Русский</option>
+            </select>
+          </div>
+          <label class="row chk">
+            <span id="t-anim">动态效果</span>
+            <input type="checkbox" class="switch" id="anim" />
+          </label>
         </div>
 
-        <div class="rule"></div>
-
-        <div class="row">
-          <label id="t-alarm" for="alarm">到点铃声</label>
-          <select id="alarm">
-            <option value="once"></option>
-            <option value="10"></option>
-            <option value="30"></option>
-            <option value="loop"></option>
-          </select>
+        <div class="sec-title" id="t-sec-behavior">窗口与启动</div>
+        <div class="card">
+          <label class="row chk">
+            <span id="t-ontop">窗口置顶</span>
+            <input type="checkbox" class="switch" id="ontop" />
+          </label>
+          <label class="row chk">
+            <span id="t-autostart">开机自启</span>
+            <input type="checkbox" class="switch" id="autostart" />
+          </label>
         </div>
 
-        <label class="row chk">
-          <input type="checkbox" id="sound" />
-          <span id="t-sound">提示音</span>
-        </label>
-        <label class="row chk">
-          <input type="checkbox" id="anim" />
-          <span id="t-anim">动态效果</span>
-        </label>
-        <label class="row chk">
-          <input type="checkbox" id="ontop" />
-          <span id="t-ontop">窗口置顶</span>
-        </label>
-        <label class="row chk">
-          <input type="checkbox" id="autostart" />
-          <span id="t-autostart">开机自启</span>
-        </label>
-
-        <div class="rule"></div>
-
-        <div class="row">
-          <label id="t-update">软件更新</label>
-          <button id="upd" class="btn">检查更新</button>
+        <div class="card">
+          <div class="row">
+            <label id="t-update">软件更新</label>
+            <button id="upd" class="btn">检查更新</button>
+          </div>
+          <div id="upd-status" class="upd-status"></div>
         </div>
-        <div id="upd-status" class="upd-status"></div>
+      </section>
+
+      <section class="panel" id="panel-sound">
+        <div class="card">
+          <label class="row chk">
+            <span id="t-sound">启用提示音</span>
+            <input type="checkbox" class="switch" id="sound" />
+          </label>
+        </div>
+
+        <div class="sound-group" id="soundGroup">
+          <div class="sec-title" id="t-sec-audio">铃声与音量</div>
+          <div class="card">
+            <div class="row">
+              <label id="t-ringtone" for="ringtone">提示铃声</label>
+              <div class="inline-ctrl">
+                <select id="ringtone">
+                  <option value="chime"></option>
+                  <option value="bell"></option>
+                  <option value="soft"></option>
+                  <option value="digital"></option>
+                  <option value="custom"></option>
+                </select>
+                <button type="button" id="previewBtn" class="btn btn-preview">试听</button>
+              </div>
+            </div>
+
+            <div class="row">
+              <label id="t-volume" for="volume">铃声音量</label>
+              <div class="vol-wrap">
+                <input type="range" id="volume" min="1" max="100" value="80" />
+                <span class="vol-val" id="volVal">80%</span>
+              </div>
+            </div>
+
+            <div class="row">
+              <label id="t-alarm" for="alarm">铃声时长</label>
+              <select id="alarm">
+                <option value="once"></option>
+                <option value="10"></option>
+                <option value="30"></option>
+                <option value="loop"></option>
+              </select>
+            </div>
+          </div>
+
+          <div class="sec-title" id="t-sec-custom">自定义铃声</div>
+          <div class="card">
+            <div class="row row-col">
+              <div class="custom-top">
+                <span id="t-custom-file">自定义音频</span>
+                <div class="custom-actions">
+                  <button type="button" id="pickRingtone" class="btn btn-primary">选择音频…</button>
+                  <button type="button" id="clearRingtone" class="btn btn-ghost">清除</button>
+                </div>
+              </div>
+              <div class="custom-name" id="customName"></div>
+              <div class="custom-err" id="customErr"></div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section class="panel" id="panel-timetable">
-        <div class="row">
-          <label id="t-mode" for="mode">计时模式</label>
-          <select id="mode">
-            <option value="countdown"></option>
-            <option value="cycle"></option>
-          </select>
+        <div class="card">
+          <div class="row">
+            <label id="t-mode" for="mode">计时模式</label>
+            <select id="mode">
+              <option value="countdown"></option>
+              <option value="cycle"></option>
+            </select>
+          </div>
         </div>
 
-        <div class="rule"></div>
+        <div class="sec-title" id="t-sched">每日时间表</div>
+        <div class="card">
+          <div class="sched-hint" id="t-sched-hint"></div>
+          <div id="schedList"></div>
+          <div class="sched-warn" id="schedWarn"></div>
+          <button id="schedAdd" class="btn btn-wide"></button>
+        </div>
 
-        <div class="group-title" id="t-sched">每日时间表</div>
-        <div class="sched-hint" id="t-sched-hint"></div>
-        <div id="schedList"></div>
-        <div class="sched-warn" id="schedWarn"></div>
-        <button id="schedAdd" class="btn btn-wide"></button>
-
-        <div class="rule"></div>
-
-        <div class="row">
-          <label id="t-cycle-work" for="cycleWork">工作时长</label>
-          <span class="num"><input type="number" id="cycleWork" min="1" max="99" /><span id="t-min-work">分</span></span>
+        <div class="sec-title" id="t-sec-cycle">作息节奏</div>
+        <div class="card">
+          <div class="row">
+            <label id="t-cycle-work" for="cycleWork">工作时长</label>
+            <span class="num"><input type="number" id="cycleWork" min="1" max="99" /><span id="t-min-work">分</span></span>
+          </div>
+          <div class="row">
+            <label id="t-cycle-rest" for="cycleRest">休息时长</label>
+            <span class="num"><input type="number" id="cycleRest" min="1" max="99" /><span id="t-min-rest">分</span></span>
+          </div>
+          <div class="row">
+            <label id="t-cycle-long-rest" for="cycleLongRest">长休息时长</label>
+            <span class="num"><input type="number" id="cycleLongRest" min="1" max="99" /><span id="t-min-long">分</span></span>
+          </div>
+          <div class="row">
+            <label id="t-cycle-long-every" for="cycleLongEvery">长休息间隔</label>
+            <span class="num"><input type="number" id="cycleLongEvery" min="0" max="99" /><span id="t-round-unit">轮</span><span class="hint" id="t-long-hint"></span></span>
+          </div>
+          <label class="row chk">
+            <span id="t-cycle-auto">自动切换下一段</span>
+            <input type="checkbox" class="switch" id="cycleAuto" />
+          </label>
         </div>
-        <div class="row">
-          <label id="t-cycle-rest" for="cycleRest">休息时长</label>
-          <span class="num"><input type="number" id="cycleRest" min="1" max="99" /><span id="t-min-rest">分</span></span>
-        </div>
-        <div class="row">
-          <label id="t-cycle-long-rest" for="cycleLongRest">长休息时长</label>
-          <span class="num"><input type="number" id="cycleLongRest" min="1" max="99" /><span id="t-min-long">分</span></span>
-        </div>
-        <div class="row">
-          <label id="t-cycle-long-every" for="cycleLongEvery">长休息间隔</label>
-          <span class="num"><input type="number" id="cycleLongEvery" min="0" max="99" /><span id="t-round-unit">轮</span><span class="hint" id="t-long-hint"></span></span>
-        </div>
-        <label class="row chk">
-          <input type="checkbox" id="cycleAuto" />
-          <span id="t-cycle-auto">自动切换下一段</span>
-        </label>
       </section>
     </main>
   </div>
   <script src="./i18n.js"></script>
   <script src="./engine.js"></script>
+  <script src="./audio.js"></script>
   <script src="./settings.js"></script>
 </body>
 </html>
