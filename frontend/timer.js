@@ -1,15 +1,16 @@
-// 计时逻辑：基于时间戳差值（不靠 tick 累加），系统休眠/节流后仍准确。
+// 计时逻辑：基于时间戳差值（不靠 tick 累加），并由 Go 侧截止唤醒兜底隐藏/遮挡场景。
 // 两种模式：
 //   countdown  单次倒计时（经典模式）
-//   cycle      循环作息：按用户配置的每日课表（钟点锚定）在 工作/休息 间切换，
-//              相位边界由 scheduleAt(t) 从课表纯函数推导，暂停/重启后自动对齐。
-// 窗口操作（隐藏）与偏好持久化走 mygo.call("Timer.xxx")；
+//   cycle      循环作息：有课表时按钟点锚定，无课表时退化为可冻结暂停的自由循环。
+// 窗口操作（隐藏/唤回/唤醒）与偏好持久化走 mygo.call("Timer.xxx")；
 // 语言等状态以 Go 为唯一事实源，通过 state 事件推送同步。
 // 在普通浏览器里打开时自动降级到 localStorage，便于单独调试样式。
 "use strict";
 
 const SEGMENTS = 30; // 刻度条段数，与实体机一致
 const BLINK_WARN_SEC = 10; // 最后 N 秒末段闪红
+
+const Engine = window.TimerEngine;
 
 const bar = document.getElementById("bar");
 const lcd = document.getElementById("lcd");
@@ -20,6 +21,8 @@ const unitEl = document.getElementById("unit");
 const durWrap = document.getElementById("durWrap");
 const device = document.getElementById("device");
 const phaseEl = document.getElementById("phase");
+const hmTagEl = document.getElementById("hmTag");
+const toggleBtn = controls.querySelector('[data-act="toggle"]');
 
 // 段元素
 const segs = [];
@@ -32,6 +35,7 @@ for (let i = 0; i < SEGMENTS; i++) {
 
 // ---- 状态 ----
 
+let initialized = false;
 let totalSec = 30 * 60;   // 设定时长（循环模式=当前相位的全长）
 let remainSec = totalSec; // 剩余秒（暂停/未开始时等于当前值）
 let endTs = 0;            // 运行中的结束时间戳（ms）
@@ -39,28 +43,38 @@ let running = false;
 let finished = false;
 let mode = "countdown";   // countdown / cycle
 let phase = "idle";       // 循环模式当前相位：idle / work / rest / done
+let phaseKind = "idle";   // idle / work / rest / longRest / gap / done
+let phaseRound = 0;       // 启用长休息时的当前工作轮次
+let phaseTotalRounds = 0; // 长休息间隔轮数
+let doneDay = 0;          // 进入 done 态对应的自然日 0 点，用于跨午夜自动复位
 let cycleWork = 45;       // 循环段内工作时长（分）
 let cycleRest = 10;       // 循环段内休息时长（分）
 let cycleLongEvery = 0;   // 每工作 N 轮长休息，0=不启用
 let cycleLongRest = 15;   // 长休息时长（分）
 let cycleAuto = true;     // 相位结束自动进入下一段
-let schedule = [];        // 每日课表 [{start,end,type}]（Go 侧已排序校验）
+let schedule = [];        // 每日课表 [{start,end,type}]（已按开始时间排序）
 let cycleOrigin = 0;      // 空课表自由循环的起点（ms）
+let pausedAt = 0;         // 暂停时间戳（用于无课表自由循环冻结暂停）
 let soundOn = true;
 let lang = "zh-CN";
 let alarmSetting = "loop"; // once / 10 / 30 / loop
 let alarmTimer = null;     // 循环响的定时器
+let activeChimes = [];     // 正在发声的 Web Audio 铃音节点，便于立即打断
 let animOn = true;         // 动态效果开关
 let beepCtx = null;
+let lastWakeupTs = -1;     // 避免重复下发相同的唤醒时间戳
 
 // ---- MyGo IPC（带浏览器降级） ----
 
 const inMyGo = typeof window.mygo !== "undefined" && !!window.mygo.call;
 
 function lsDefaults() {
-  return { minutes: 30, sound: true, alwaysOnTop: true, autoStart: false, lang: "zh-CN",
+  return {
+    minutes: 30, sound: true, alwaysOnTop: true, autoStart: false, lang: "zh-CN",
+    alarm: "loop", anim: true,
     mode: "countdown", cycleWork: 45, cycleRest: 10, cycleLongEvery: 0, cycleLongRest: 15,
-    cycleAuto: true, schedule: [] };
+    cycleAuto: true, schedule: [],
+  };
 }
 
 function lsLoad() {
@@ -78,87 +92,39 @@ async function ipc(method, ...args) {
   if (method === "LoadSettings") return lsLoad();
   const s = lsLoad();
   if (method === "SaveMinutes") s.minutes = args[0];
-  else if (method === "SetMode") s.mode = args[0];
+  else if (method === "SetMode") { s.mode = args[0]; localStorage.setItem("timer-state", JSON.stringify(s)); applyState(s); return; }
   else if (method === "SaveCycle") { s.cycleWork = args[0]; s.cycleRest = args[1]; s.cycleLongEvery = args[2]; s.cycleLongRest = args[3]; s.cycleAuto = args[4]; }
   else if (method === "SaveSchedule") s.schedule = args[0];
   else return;
   localStorage.setItem("timer-state", JSON.stringify(s));
 }
 
-// ---- 课表引擎（纯函数） ----
-
-// tsOfDay 返回今天指定分钟（当日 0 点起算）的时间戳。
-function tsOfDay(min) {
-  const d = new Date();
-  d.setHours(Math.floor(min / 60), min % 60, 0, 0);
-  return d.getTime();
+// syncWakeup 把当前截止时间戳同步给 Go 侧唤醒器（0 表示取消）。
+function syncWakeup() {
+  const target = running && endTs > 0 ? Math.ceil(endTs) : 0;
+  if (target === lastWakeupTs) return;
+  lastWakeupTs = target;
+  if (inMyGo) ipc("ScheduleWakeup", target);
 }
 
-function hmToMin(hm) {
-  return parseInt(hm.slice(0, 2), 10) * 60 + parseInt(hm.slice(3, 5), 10);
+// ---- 课表辅助 ----
+
+function cycleCfg() {
+  return { schedule, cycleOrigin, cycleWork, cycleRest, cycleLongEvery, cycleLongRest };
 }
 
-// sortRules 课表按开始时间排序的工作副本（存储顺序由用户拖动决定）。
-function sortRules(rules) {
-  return rules.slice().sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
-}
-
-// cyclePhaseIn 计算循环段内「段起点起算 relMs 毫秒」所在的相位。
-// 启用长休息时按 N 轮一组循环：N 轮工作 + 前面各一轮短休息 + 最后一轮长休息，
-// 一组时长 = N*(工+休) - 休 + 长；未启用时就是 工作/休息 的简单取模。
-// 返回 {phase, end}，end 与 relMs 同基准（段起点起算的毫秒时刻）。
-function cyclePhaseIn(relMs) {
-  const w = cycleWork * 60000, r = cycleRest * 60000;
-  const n = cycleLongEvery > 0 ? cycleLongEvery : 0;
-  if (!n) {
-    const cyc = w + r;
-    const pos = relMs % cyc;
-    return { phase: pos < w ? "work" : "rest", end: relMs - pos + (pos < w ? w : cyc) };
-  }
-  const l = cycleLongRest * 60000;
-  const round = w + r;
-  const block = n * round - r + l;
-  const pos = relMs % block;
-  const lastWorkEnd = (n - 1) * round + w;
-  if (pos >= lastWorkEnd) {
-    return { phase: "rest", end: relMs - pos + block }; // 第 n 轮工作后的长休息
-  }
-  const i = Math.floor(pos / round);
-  const inRound = pos - i * round;
-  if (inRound < w) return { phase: "work", end: relMs - inRound + w };
-  return { phase: "rest", end: relMs - inRound + round }; // 前几轮的短休息
-}
-
-// scheduleAt 计算 t 时刻课表所在的相位：{phase:"work"|"rest"|"done", endTs}。
-// 课表为空时退化为自由循环（从 cycleOrigin 起 工作/休息 交替）。
-// 钟点锚定：相位边界都来自课表钟点，暂停/重启后按当下时刻重新对齐。
-// "rest" 同时覆盖时段空档（等待下一段开始的待命时间）。
-// schedule 是已按开始时间排好序的工作副本。
 function scheduleAt(t) {
-  if (!schedule.length) {
-    if (!cycleOrigin || t < cycleOrigin) return null;
-    const x = cyclePhaseIn(t - cycleOrigin);
-    return { phase: x.phase, endTs: cycleOrigin + x.end };
-  }
-  const dayStart = tsOfDay(0);
-  const rel = t - dayStart; // 当天经过的毫秒
-  let nextStart = null;
-  for (const r of schedule) {
-    const s = hmToMin(r.start) * 60000, e = hmToMin(r.end) * 60000;
-    if (rel < s) { nextStart = s; break; } // 已排序，第一条未到的时段就是下一段
-    if (rel >= e) continue;
-    if (r.type === "break") return { phase: "rest", endTs: dayStart + e };
-    // 循环段：段内按 工作/休息(/长休息) 周期切分，相位终点取周期点与段尾较早者
-    const x = cyclePhaseIn(rel - s);
-    return { phase: x.phase, endTs: dayStart + s + Math.min(x.end, e - s) };
-  }
-  if (nextStart !== null) return { phase: "rest", endTs: dayStart + nextStart };
-  return { phase: "done", endTs: 0 }; // 今日时段全部结束
+  return Engine.scheduleAt(t, cycleCfg());
 }
 
 // joinPhase 从 now 起加入某相位：全长按「到相位终点」计，段条从满格开始消耗。
 function joinPhase(slot, now) {
   phase = slot.phase;
+  phaseKind = slot.kind || slot.phase;
+  phaseRound = slot.round || 0;
+  phaseTotalRounds = slot.totalRounds || 0;
+  doneDay = 0;
+  pausedAt = 0;
   endTs = slot.endTs;
   totalSec = Math.max(1, (slot.endTs - now) / 1000);
   remainSec = totalSec;
@@ -168,7 +134,7 @@ function joinPhase(slot, now) {
 
 function applyTexts() {
   const d = window.TimerI18N.pick(lang);
-  bar.title = d.barTip;
+  bar.title = mode === "cycle" ? d.barTipCycle : d.barTip;
   lcd.title = d.lcdTip;
   durWrap.title = d.durTip;
   minsInput.title = d.durTip;
@@ -188,67 +154,103 @@ function updateControlsMode() {
   if (modeBtn) modeBtn.textContent = mode === "countdown" ? "∞" : "1×";
 }
 
+function sameSchedule(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].start !== b[i].start || a[i].end !== b[i].end || a[i].type !== b[i].type) return false;
+  }
+  return true;
+}
+
 function applyState(s) {
   if (!s) return;
+  const firstInit = !initialized;
+  initialized = true;
+
   soundOn = s.sound !== false;
   if (!soundOn) stopAlarm(); // 提示音被关掉时立即静音
   if (s.alarm) alarmSetting = s.alarm;
   animOn = s.anim !== false;
   if (!animOn) stopDeviceAnim();
 
-  // 模式切换（含外部 --set 触发）：停掉当前计时回到新模式待机态
   const newMode = s.mode === "cycle" ? "cycle" : "countdown";
-  if (newMode !== mode) {
+  const newWork = s.cycleWork > 0 ? s.cycleWork : cycleWork;
+  const newRest = s.cycleRest > 0 ? s.cycleRest : cycleRest;
+  const newLongEvery = s.cycleLongEvery > 0 ? s.cycleLongEvery : 0;
+  const newLongRest = s.cycleLongRest > 0 ? s.cycleLongRest : cycleLongRest;
+  const newSchedule = Engine.sortRules(Array.isArray(s.schedule) ? s.schedule : []);
+  const cycleChanged = newWork !== cycleWork || newRest !== cycleRest ||
+    newLongEvery !== cycleLongEvery || newLongRest !== cycleLongRest ||
+    !sameSchedule(newSchedule, schedule);
+
+  cycleWork = newWork;
+  cycleRest = newRest;
+  cycleLongEvery = newLongEvery;
+  cycleLongRest = newLongRest;
+  cycleAuto = s.cycleAuto !== false;
+  schedule = newSchedule;
+
+  const mins = s.minutes ? Math.min(99, Math.max(1, s.minutes)) : 30;
+
+  if (firstInit || newMode !== mode) {
     mode = newMode;
     running = false;
     finished = false;
     phase = "idle";
-    totalSec = remainSec = 0;
-    endTs = cycleOrigin = 0;
+    phaseKind = "idle";
+    phaseRound = 0;
+    phaseTotalRounds = 0;
+    doneDay = 0;
+    endTs = 0;
+    cycleOrigin = 0;
+    pausedAt = 0;
     stopAlarm();
+    stopDeviceAnim();
+    if (mode === "countdown") {
+      totalSec = remainSec = mins * 60;
+    } else {
+      totalSec = remainSec = 0;
+    }
+    minsInput.value = mins;
     minsInput.readOnly = false;
-  }
-
-  // 输入框没在编辑时才回写，避免打字被覆盖（仅倒计时模式有意义）
-  if (mode === "countdown" && document.activeElement !== minsInput && s.minutes) {
-    minsInput.value = s.minutes;
-    if (!running) {
-      totalSec = s.minutes * 60;
-      if (remainSec > totalSec) remainSec = totalSec;
-      if (remainSec === totalSec) render(); // 空闲态跟随新时长
+    syncWakeup();
+  } else {
+    // 同模式下同步自定义时长（输入框未在编辑时回写）
+    if (mode === "countdown" && document.activeElement !== minsInput && s.minutes) {
+      minsInput.value = mins;
+      if (!running && !finished) {
+        const wasIdle = remainSec === totalSec;
+        totalSec = mins * 60;
+        if (wasIdle || remainSec > totalSec) remainSec = totalSec;
+      }
+    }
+    // 运行中修改了循环时长或课表：立即按新配置对齐当前相位
+    if (mode === "cycle" && running && cycleChanged) {
+      const now = Date.now();
+      if (!schedule.length && !cycleOrigin) cycleOrigin = now;
+      const slot = scheduleAt(now);
+      if (!slot || slot.phase === "done") {
+        dayComplete();
+      } else {
+        joinPhase(slot, now);
+        syncWakeup();
+      }
     }
   }
 
-  cycleWork = s.cycleWork > 0 ? s.cycleWork : cycleWork;
-  cycleRest = s.cycleRest > 0 ? s.cycleRest : cycleRest;
-  cycleLongEvery = s.cycleLongEvery > 0 ? s.cycleLongEvery : 0;
-  cycleLongRest = s.cycleLongRest > 0 ? s.cycleLongRest : cycleLongRest;
-  cycleAuto = s.cycleAuto !== false;
-  schedule = sortRules(Array.isArray(s.schedule) ? s.schedule : []);
-
-  if (s.lang && s.lang !== lang) {
-    lang = s.lang;
-    applyTexts();
-  }
+  if (s.lang) lang = s.lang;
+  applyTexts();
   updateControlsMode();
   render();
 }
 
 // ---- 渲染 ----
 
-function fmt(sec) {
-  sec = Math.max(0, Math.floor(sec));
-  // ≥100 分钟（长午休等）切换成「时.分」，如 1.30；七段码屏放不下 HH:MM:SS
-  if (sec >= 100 * 60) {
-    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
-    return h + "." + String(m).padStart(2, "0");
-  }
-  const m = Math.floor(sec / 60), s = sec % 60;
-  return String(m).padStart(2, "0") + "." + String(s).padStart(2, "0");
-}
-
 function render() {
-  digitsEl.textContent = fmt(remainSec);
+  const formatted = Engine.fmtTime(remainSec);
+  digitsEl.textContent = formatted.text;
+  const d = window.TimerI18N.pick(lang);
+  if (hmTagEl) hmTagEl.textContent = formatted.isHours ? d.hoursTag : "";
 
   const ratio = totalSec > 0 ? remainSec / totalSec : 0;
   const lit = remainSec <= 0 ? 0 : Math.max(1, Math.ceil(ratio * SEGMENTS));
@@ -263,14 +265,21 @@ function render() {
 
   lcd.classList.toggle("paused", !running && !finished && remainSec < totalSec);
   lcd.classList.toggle("finished", finished);
+  if (toggleBtn) toggleBtn.textContent = running ? "⏸" : "▶";
 
-  // 相位徽标：循环模式显示 工作/休息/今日完成
+  // 相位徽标：循环模式显示 工作（含轮次）/ 休息 / 长休息 / 今日完成
   let badge = "";
   if (mode === "cycle") {
-    const d = window.TimerI18N.pick(lang);
-    if (finished && phase === "done") badge = d.phaseDone;
-    else if (running || finished || (remainSec > 0 && remainSec < totalSec)) {
-      badge = phase === "work" ? d.phaseWork : d.phaseRest;
+    if (finished && phase === "done") {
+      badge = d.phaseDone;
+    } else if (phase !== "idle" && (running || finished || (remainSec > 0 && remainSec < totalSec))) {
+      if (phase === "work") {
+        badge = phaseTotalRounds > 0 ? `${d.phaseWork} ${phaseRound}/${phaseTotalRounds}` : d.phaseWork;
+      } else if (phaseKind === "longRest") {
+        badge = d.phaseLongRest;
+      } else {
+        badge = d.phaseRest;
+      }
     }
   }
   phaseEl.textContent = badge;
@@ -280,11 +289,26 @@ function render() {
 // ---- 到点铃音 ----
 // 上行三音琶音两遍 + 收尾长音，总长约 3 秒；双振荡器（基音+倍频）模拟铃声质感。
 
-function playAlarm() {
-  if (!soundOn) return;
+function ensureAudioContext() {
   try {
     beepCtx = beepCtx || new (window.AudioContext || window.webkitAudioContext)();
-    const ctx = beepCtx;
+    if (beepCtx.state === "suspended") beepCtx.resume().catch(() => {});
+    return beepCtx;
+  } catch {
+    return null;
+  }
+}
+
+function playAlarm() {
+  if (!soundOn) return;
+  const ctx = ensureAudioContext();
+  if (!ctx) return;
+  try {
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(1, ctx.currentTime);
+    master.connect(ctx.destination);
+    const oscs = [];
+
     const note = (freq, start, dur, peak) => {
       const t = ctx.currentTime + start;
       for (const [f, g] of [[freq, peak], [freq * 2, peak * 0.3]]) {
@@ -295,9 +319,10 @@ function playAlarm() {
         gain.gain.setValueAtTime(0.0001, t);
         gain.gain.exponentialRampToValueAtTime(g, t + 0.015);
         gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-        osc.connect(gain).connect(ctx.destination);
+        osc.connect(gain).connect(master);
         osc.start(t);
         osc.stop(t + dur + 0.05);
+        oscs.push(osc);
       }
     };
     const G5 = 784, C6 = 1047, E6 = 1319;
@@ -307,6 +332,14 @@ function playAlarm() {
       [C6, 2.30, 1.00],
     ];
     for (const [f, s, dur] of seq) note(f, s, dur, 0.22);
+
+    const entry = { ctx, master, oscs };
+    activeChimes.push(entry);
+    setTimeout(() => {
+      const idx = activeChimes.indexOf(entry);
+      if (idx >= 0) activeChimes.splice(idx, 1);
+      try { master.disconnect(); } catch {}
+    }, 3600);
   } catch (e) { /* 无声环境下忽略 */ }
 }
 
@@ -336,7 +369,9 @@ function stopDeviceAnim() {
 device.addEventListener("animationend", stopDeviceAnim);
 
 // startAlarm 按设置循环播放铃音：once=一遍；10/30=限定秒数；loop=直到点击停止。
+// 若此时窗口隐藏在托盘，无焦点唤回前台以便用户看到并停止响铃。
 function startAlarm() {
+  if (document.hidden && inMyGo) ipc("Reveal");
   if (!soundOn) return;
   stopAlarm();
   playAlarm();
@@ -358,26 +393,49 @@ function stopAlarm() {
     clearInterval(alarmTimer);
     alarmTimer = null;
   }
+  const chimes = activeChimes;
+  activeChimes = [];
+  for (const ch of chimes) {
+    try {
+      const now = ch.ctx.currentTime;
+      ch.master.gain.cancelScheduledValues(now);
+      ch.master.gain.setValueAtTime(Math.max(0.0001, ch.master.gain.value), now);
+      ch.master.gain.exponentialRampToValueAtTime(0.0001, now + 0.015);
+      for (const osc of ch.oscs) {
+        try { osc.stop(now + 0.02); } catch {}
+      }
+      setTimeout(() => { try { ch.master.disconnect(); } catch {} }, 40);
+    } catch {}
+  }
 }
 
 // ---- 计时循环 ----
 
-function tick() {
-  if (running) {
-    remainSec = (endTs - Date.now()) / 1000;
-    if (remainSec <= 0) {
-      remainSec = 0;
-      if (mode === "cycle") {
-        cyclePhaseEnd();
-      } else {
-        running = false;
-        finished = true;
-        playDeviceAnim("finish"); // 到点：铃声式抖动
-        startAlarm();
-      }
-    }
-    render();
+function checkDue() {
+  // 跨午夜自动清除昨天的“今日完成”停滞态
+  if (mode === "cycle" && phase === "done" && doneDay && Engine.dayStartOf(Date.now()) !== doneDay) {
+    reset();
+    return;
   }
+  if (!running) return;
+  remainSec = (endTs - Date.now()) / 1000;
+  if (remainSec <= 0) {
+    remainSec = 0;
+    if (mode === "cycle") {
+      cyclePhaseEnd();
+    } else {
+      running = false;
+      finished = true;
+      syncWakeup();
+      playDeviceAnim("finish"); // 到点：铃声式抖动
+      startAlarm();
+    }
+  }
+  render();
+}
+
+function tick() {
+  checkDue();
   requestAnimationFrame(tick);
 }
 
@@ -397,9 +455,11 @@ function cyclePhaseEnd() {
     playDeviceAnim("finish");
     playAlarm();
     joinPhase(slot, now);
+    syncWakeup();
   } else {
     running = false;
     finished = true; // 等待点击确认；点击后进入课表的当前相位
+    syncWakeup();
     playDeviceAnim("finish");
     startAlarm();
   }
@@ -409,7 +469,12 @@ function dayComplete() {
   running = false;
   finished = true;
   phase = "done";
+  phaseKind = "done";
+  phaseRound = 0;
+  phaseTotalRounds = 0;
+  doneDay = Engine.dayStartOf(Date.now());
   remainSec = 0; // 收工显示干净的 00.00（跳过触发时残留上一步余数）
+  syncWakeup();
   playDeviceAnim("finish");
   startAlarm(); // 今日收工按铃声设置响
   render();
@@ -427,21 +492,34 @@ function advanceToSchedule() {
   }
   joinPhase(slot, now);
   running = true;
+  syncWakeup();
   playDeviceAnim("start");
   render();
 }
 
-// cycleStart 开始/恢复循环。暂停恢复优先尊重当前相位（含跳过进来的未来时段）：
-// 相位计划终点还没过去就继续走；已被课表走过头才按当下时刻重新对齐——
-// 钟点锚定，暂停期间课表照走。
+// cycleStart 开始/恢复循环：
+// - 无课表自由循环：暂停期间冻结剩余时间（顺延 cycleOrigin 与 endTs）；
+// - 有课表钟点锚定：暂停期间课表照走，相位未过期则继续，已过期则按当下重对齐。
 function cycleStart() {
   const now = Date.now();
-  if (!schedule.length && (phase === "idle" || phase === "done")) {
-    cycleOrigin = now; // 空课表自由循环：从这次按下开始起算
-  }
-  if (endTs > now) { // 暂停恢复，相位未过期
+  if (!schedule.length) {
+    if (phase === "idle" || phase === "done") {
+      cycleOrigin = now;
+      pausedAt = 0;
+    } else if (pausedAt > 0 && remainSec > 0) {
+      cycleOrigin += now - pausedAt;
+      endTs = now + remainSec * 1000;
+      pausedAt = 0;
+      running = true;
+      syncWakeup();
+      playDeviceAnim("start");
+      return;
+    }
+  } else if (endTs > now) {
     remainSec = Math.max(0, (endTs - now) / 1000);
+    pausedAt = 0;
     running = true;
+    syncWakeup();
     playDeviceAnim("start");
     return;
   }
@@ -453,10 +531,13 @@ function cycleStart() {
   }
   joinPhase(slot, now);
   running = true;
+  syncWakeup();
   playDeviceAnim("start");
 }
 
-// skipPhase 跳过当前相位：立即进入下一段，下一段仍按原计划钟点结束。
+// skipPhase 跳过当前相位：
+// - 有课表时按原计划钟点跳到下一段（暂停态也以原 endTs 为界，避免多跳）；
+// - 无课表自由循环时将起点前移至当前相位终点，立即以满时长开始下一段。
 function skipPhase() {
   if (mode !== "cycle") return;
   if (finished) {
@@ -464,11 +545,34 @@ function skipPhase() {
     else advanceToSchedule();
     return;
   }
-  if (!running && remainSec >= totalSec) return; // 未开始，无事可跳
+  if (phase === "idle") return; // 未开始，无事可跳
   stopAlarm();
   const now = Date.now();
-  // 目标：当前相位计划终点之后的相位（暂停时终点仍是 endTs）
-  let t = Math.max(running ? endTs : now + remainSec * 1000, now + 1);
+
+  if (!schedule.length) {
+    if (!running && pausedAt > 0) {
+      cycleOrigin += now - pausedAt;
+      endTs = now + remainSec * 1000;
+      pausedAt = 0;
+    }
+    if (endTs > now) {
+      cycleOrigin -= endTs - now;
+    }
+    const slot = scheduleAt(now);
+    finished = false;
+    if (!slot || slot.phase === "done") {
+      dayComplete();
+      return;
+    }
+    joinPhase(slot, now);
+    running = true;
+    syncWakeup();
+    playDeviceAnim("start");
+    render();
+    return;
+  }
+
+  let t = Math.max(endTs, now + 1);
   let slot = scheduleAt(t);
   // 暂停越过若干时段时逐段快进，直到找到一个终点还没过去的相位
   for (let i = 0; slot && slot.phase !== "done" && slot.endTs <= now && i < 500; i++) {
@@ -482,6 +586,7 @@ function skipPhase() {
   }
   joinPhase(slot, now);
   running = true;
+  syncWakeup();
   playDeviceAnim("start");
   render();
 }
@@ -495,6 +600,7 @@ function setMinutes(min) {
   running = false;
   finished = false;
   stopAlarm();
+  syncWakeup();
   if (document.activeElement !== minsInput) minsInput.value = min;
   ipc("SaveMinutes", min);
   render();
@@ -505,13 +611,21 @@ function nudge(delta) {
   setMinutes(Math.round(totalSec / 60) + delta);
 }
 
+let cancelMinsEdit = false;
+
 function commitMinutes() {
+  if (cancelMinsEdit) {
+    cancelMinsEdit = false;
+    minsInput.value = Math.round(totalSec / 60);
+    return;
+  }
   const v = parseInt(minsInput.value, 10);
   if (Number.isFinite(v)) setMinutes(v);
   else minsInput.value = Math.round(totalSec / 60);
 }
 
 function toggleRun() {
+  ensureAudioContext();
   if (mode === "cycle") {
     if (finished) {
       if (phase === "done") reset();
@@ -519,24 +633,26 @@ function toggleRun() {
     } else if (running) {
       remainSec = Math.max(0, (endTs - Date.now()) / 1000);
       running = false;
+      pausedAt = Date.now();
+      syncWakeup();
       render();
     } else {
       cycleStart();
       render();
     }
-    try { beepCtx = beepCtx || new (window.AudioContext || window.webkitAudioContext)(); } catch {}
     return;
   }
   if (finished) { reset(); return; }
   if (running) {
     remainSec = Math.max(0, (endTs - Date.now()) / 1000);
     running = false;
+    syncWakeup();
   } else {
     if (remainSec <= 0) remainSec = totalSec;
     endTs = Date.now() + remainSec * 1000;
     running = true;
+    syncWakeup();
     playDeviceAnim("start"); // 开始计时：钟摆式轻晃
-    try { beepCtx = beepCtx || new (window.AudioContext || window.webkitAudioContext)(); } catch {}
   }
   minsInput.readOnly = running; // 运行中锁定时长
   render();
@@ -544,26 +660,37 @@ function toggleRun() {
 
 function reset() {
   stopAlarm(); // 到点循环响时，点击/空格/R 停铃
+  stopDeviceAnim();
   if (mode === "cycle") {
     running = false;
     finished = false;
     phase = "idle";
+    phaseKind = "idle";
+    phaseRound = 0;
+    phaseTotalRounds = 0;
+    doneDay = 0;
     totalSec = remainSec = 0;
-    endTs = cycleOrigin = 0;
+    endTs = cycleOrigin = pausedAt = 0;
+    syncWakeup();
     render();
     return;
   }
   remainSec = totalSec;
   running = false;
   finished = false;
+  endTs = 0;
   minsInput.readOnly = false;
+  syncWakeup();
   render();
 }
 
 // ---- 事件 ----
 
 bar.addEventListener("click", toggleRun);
-lcd.addEventListener("click", toggleRun);
+lcd.addEventListener("click", (e) => {
+  if (e.detail > 1) return; // 双击的第二下不重复触发开始/暂停
+  toggleRun();
+});
 lcd.addEventListener("dblclick", reset);
 
 // 滚轮调分钟：累积 delta，每滚过一格（120）调 1 分钟，避免高分辨率滚轮一次跳多格
@@ -578,12 +705,20 @@ bar.addEventListener("wheel", (e) => {
   }
 }, { passive: false });
 
-// 自定义时长输入
-minsInput.addEventListener("focus", () => minsInput.select());
+// 自定义时长输入：Enter 确认，Esc 撤销并恢复原值
+minsInput.addEventListener("focus", () => {
+  cancelMinsEdit = false;
+  minsInput.select();
+});
 minsInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" || e.key === "Escape") {
+  if (e.key === "Enter") {
     e.preventDefault();
     commitMinutes();
+    minsInput.blur();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    cancelMinsEdit = true;
+    minsInput.value = Math.round(totalSec / 60);
     minsInput.blur();
   }
   e.stopPropagation(); // 输入时不触发全局快捷键
@@ -618,9 +753,20 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// Go 侧状态变化（语言等）→ 统一同步
+// Go 侧事件：状态同步 + 后台/遮挡到期唤醒
 if (inMyGo && typeof window.mygo.on === "function") {
   window.mygo.on("state", applyState);
+  window.mygo.on("due", checkDue);
+}
+
+// 窗口恢复可见时立刻对齐，避免依赖下一帧
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) checkDue();
+});
+
+// 普通浏览器降级兜底：无 Go 唤醒器时每秒检一次截止
+if (!inMyGo) {
+  setInterval(checkDue, 1000);
 }
 
 // 调试：URL 带 #controls（或运行中切到该 hash）时常显控制条，配合 --shot 截图核对顶栏
@@ -634,23 +780,6 @@ window.addEventListener("hashchange", applyDebugControls);
 
 (async function init() {
   const s = await ipc("LoadSettings");
-  mode = s && s.mode === "cycle" ? "cycle" : "countdown";
-  cycleWork = s && s.cycleWork > 0 ? s.cycleWork : 45;
-  cycleRest = s && s.cycleRest > 0 ? s.cycleRest : 10;
-  cycleLongEvery = s && s.cycleLongEvery > 0 ? s.cycleLongEvery : 0;
-  cycleLongRest = s && s.cycleLongRest > 0 ? s.cycleLongRest : 15;
-  cycleAuto = !s || s.cycleAuto !== false;
-  schedule = sortRules(s && Array.isArray(s.schedule) ? s.schedule : []);
-  if (mode === "countdown" && s && s.minutes) {
-    totalSec = remainSec = Math.min(99, Math.max(1, s.minutes)) * 60;
-  } else if (mode === "cycle") {
-    totalSec = remainSec = 0;
-  }
-  minsInput.value = s && s.minutes ? s.minutes : Math.round(totalSec / 60);
-  minsInput.readOnly = running;
-  lang = (s && s.lang) || "zh-CN";
-  applyTexts();
-  updateControlsMode();
-  render();
+  applyState(s || lsDefaults());
   requestAnimationFrame(tick);
 })();

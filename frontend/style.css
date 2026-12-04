@@ -164,6 +164,20 @@ body {
 
 .phase:empty { display: none; }
 
+/* ≥100 分钟切换为「时.分」时的角标提示，避免与「分.秒」混淆 */
+.hm-tag {
+  position: absolute;
+  bottom: 4px;
+  right: 7px;
+  font-size: 9px;
+  line-height: 1;
+  letter-spacing: 0.5px;
+  color: rgba(30, 36, 26, 0.5);
+  pointer-events: none;
+}
+
+.hm-tag:empty { display: none; }
+
 /* 有徽标时数字稍下移，避免和小字打架 */
 .lcd.phased .digits { transform: translateY(4px); }
 
@@ -188,6 +202,7 @@ body {
 }
 
 .device:hover .controls,
+.device:focus-within .controls,
 .device.always .controls {
   opacity: 1;
   pointer-events: auto;

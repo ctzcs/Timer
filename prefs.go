@@ -225,12 +225,36 @@ func writePrefs(p Prefs) error {
 	if path == "" {
 		return os.ErrInvalid
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	return writePrefsTo(path, p)
+}
+
+// writePrefsTo 以临时文件 + 重命名的方式原子写入配置，避免崩溃/掉电导致半写或空文件。
+func writePrefsTo(path string, p Prefs) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o644)
+	tmp, err := os.CreateTemp(dir, "config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }

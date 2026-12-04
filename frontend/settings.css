@@ -226,6 +226,33 @@ select:focus { border-color: #8a8a86; }
 
 .sched-row .del:hover { color: #c04848; }
 
+.sched-row.invalid input[type="time"] {
+  border-color: #c04848;
+  background: #fff6f6;
+}
+
+.sched-row.overlap input[type="time"] {
+  border-color: #c88a2e;
+  background: #fffaf0;
+}
+
+.sched-warn {
+  display: none;
+  padding: 4px 2px 2px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.sched-warn.err {
+  display: block;
+  color: #c04848;
+}
+
+.sched-warn.warn {
+  display: block;
+  color: #a66c18;
+}
+
 /* ---- 循环作息参数 ---- */
 
 .num {

@@ -70,6 +70,10 @@ type UpdateInfo struct {
 // stateEvent 把状态推给前端（所有窗口），托盘勾选与页面据此保持一致。
 var stateEvent = mygo.NewEvent[UIState]("state")
 
+// dueEvent 在 Go 侧检测到计时到达截止时间戳时推送给主窗口，
+// 兜底 WebView2 隐藏到托盘或被遮挡时 requestAnimationFrame 停止的问题。
+var dueEvent = mygo.NewEvent[int64]("due")
+
 // ---- 界面文案（托盘/窗口标题）----
 
 type labels struct {
@@ -97,6 +101,7 @@ func i18n(lang string) labels {
 
 type timerApp struct {
 	mu           sync.Mutex
+	saveMu       sync.Mutex // 串行化 config.json 落盘，防止并发写盘乱序覆盖
 	win          *mygo.Window // 主窗口（计时器）
 	settingsWin  *mygo.Window // 设置窗口（存在时）
 	tray         *mygo.Tray
@@ -104,6 +109,8 @@ type timerApp struct {
 	items        map[string]*mygo.MenuItem // 托盘菜单项，重打标签/勾选用
 	quitting     bool
 	updateStaged bool // 已下载好新版本，退出后换文件重启
+	wakeupTarget int64
+	wakeupStop   chan struct{}
 	prefs        Prefs
 }
 
@@ -179,6 +186,9 @@ func (t *timerApp) syncState() {
 	if tray != nil && menu != nil {
 		tray.SetMenu(menu)
 	}
+	if tray != nil {
+		tray.SetToolTip(l.title)
+	}
 	if win != nil {
 		win.SetTitle(l.title)
 	}
@@ -199,6 +209,8 @@ func (t *timerApp) settings() *mygo.Window {
 }
 
 func (t *timerApp) persistPrefs() {
+	t.saveMu.Lock()
+	defer t.saveMu.Unlock()
 	t.mu.Lock()
 	p := t.prefs
 	t.mu.Unlock()
@@ -351,8 +363,71 @@ func (t *timerApp) HideToTray() {
 	}
 }
 
+// Reveal 在窗口隐藏时将其无焦点唤回前台（如隐藏到托盘期间到点响铃），
+// 并确保窗口落在可见屏幕内。
+func (t *timerApp) Reveal() {
+	t.mu.Lock()
+	win := t.win
+	t.mu.Unlock()
+	if win == nil {
+		return
+	}
+	ensureWindowOnScreen(win)
+	if !win.IsVisible() {
+		win.ShowInactive()
+	}
+}
+
+// ScheduleWakeup 由前端登记当前计时截止时间戳（unix 毫秒，<=0 取消）。
+// 独立于 WebView2 的 requestAnimationFrame，保证窗口隐藏到托盘、被全屏遮挡
+// 或系统休眠唤醒后，到点仍能准时向主窗口派发 due 事件。
+func (t *timerApp) ScheduleWakeup(endTsMs int64) {
+	t.mu.Lock()
+	if t.wakeupStop != nil {
+		close(t.wakeupStop)
+		t.wakeupStop = nil
+	}
+	t.wakeupTarget = endTsMs
+	if endTsMs <= 0 {
+		t.mu.Unlock()
+		return
+	}
+	stop := make(chan struct{})
+	t.wakeupStop = stop
+	t.mu.Unlock()
+
+	go func(target int64, stopCh <-chan struct{}) {
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if time.Now().UnixMilli() >= target {
+				t.mu.Lock()
+				win := t.win
+				active := t.wakeupStop == stopCh && t.wakeupTarget == target
+				if active {
+					t.wakeupTarget = 0
+					t.wakeupStop = nil
+				}
+				t.mu.Unlock()
+				if active && win != nil {
+					if err := dueEvent.Emit(win, target); err != nil {
+						log.Printf("emit due: %v", err)
+					}
+				}
+				return
+			}
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+			}
+		}
+	}(endTsMs, stop)
+}
+
 // Quit 真正退出程序（绕过“隐藏到托盘”的关闭拦截）。
 func (t *timerApp) Quit() {
+	t.ScheduleWakeup(0)
 	t.mu.Lock()
 	t.quitting = true
 	t.mu.Unlock()
@@ -438,23 +513,29 @@ func (t *timerApp) checkViaAPI(api string) UpdateInfo {
 	return info
 }
 
-// checkViaRedirect 通过 releases/latest 的 302 目标地址（…/releases/tag/vX.Y.Z）
-// 解析最新版本号；下载地址按发布包命名规则直接构造。
+// checkViaRedirect 通过 releases/latest 的 302 Location（…/releases/tag/vX.Y.Z）
+// 解析最新版本号；不跟随重定向以避免下载整页 HTML，下载地址按发布包命名规则构造。
 func (t *timerApp) checkViaRedirect() UpdateInfo {
 	info := UpdateInfo{Current: appVersion}
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Get("https://github.com/ctzcs/Timer/releases/latest")
 	if err != nil {
 		info.Message = err.Error()
 		return info
 	}
 	defer resp.Body.Close()
-	if resp.Request == nil || resp.Request.URL == nil {
-		info.Message = "no redirect target"
-		return info
+
+	target := resp.Header.Get("Location")
+	if target == "" && resp.Request != nil && resp.Request.URL != nil {
+		target = resp.Request.URL.Path
 	}
 	tag := ""
-	parts := strings.Split(resp.Request.URL.Path, "/")
+	parts := strings.Split(strings.SplitN(target, "?", 2)[0], "/")
 	for i, p := range parts {
 		if p == "tag" && i+1 < len(parts) {
 			tag = parts[i+1]
@@ -474,12 +555,15 @@ func (t *timerApp) checkViaRedirect() UpdateInfo {
 	return info
 }
 
-// newerVersion 按 major.minor.patch 数值比较 latest 是否比 current 新。
+// newerVersion 按 major.minor.patch 及预发布后缀比较 latest 是否比 current 新。
+// 同主次修订号下，正式版（无后缀）高于预发布版（如 0.3.0 > 0.3.0-beta.1）。
 func newerVersion(latest, current string) bool {
-	nums := func(v string) [3]int {
+	parse := func(v string) ([3]int, string) {
 		var out [3]int
-		v = strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V")
-		for i, part := range strings.SplitN(v, ".", 3) {
+		v = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(v), "v"), "V")
+		core, pre, _ := strings.Cut(v, "-")
+		core, _, _ = strings.Cut(core, "+")
+		for i, part := range strings.SplitN(core, ".", 3) {
 			if i > 2 {
 				break
 			}
@@ -492,15 +576,25 @@ func newerVersion(latest, current string) bool {
 			}
 			out[i] = n
 		}
-		return out
+		return out, pre
 	}
-	a, b := nums(latest), nums(current)
+	a, preA := parse(latest)
+	b, preB := parse(current)
 	for i := range a {
 		if a[i] != b[i] {
 			return a[i] > b[i]
 		}
 	}
-	return false
+	if preA == preB {
+		return false
+	}
+	if preA == "" {
+		return true // 正式版高于同号预发布版
+	}
+	if preB == "" {
+		return false
+	}
+	return preA > preB
 }
 
 // ApplyUpdate 下载新版 zip、解出 timer.exe 并标记待更新；
@@ -515,13 +609,16 @@ func (t *timerApp) ApplyUpdate(url string) error {
 	if url == "" {
 		return errors.New("empty update url")
 	}
+	if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") {
+		return errors.New("unsupported update url scheme")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
 	dir := filepath.Dir(exe)
 	zipPath := filepath.Join(dir, "update.zip")
-	newExe := filepath.Join(dir, "timer.exe.new")
+	newExe := exe + ".new"
 
 	client := &http.Client{Timeout: 5 * time.Minute}
 	resp, err := client.Get(url)
@@ -534,6 +631,9 @@ func (t *timerApp) ApplyUpdate(url string) error {
 	}
 	f, err := os.Create(zipPath)
 	if err != nil {
+		if os.IsPermission(err) {
+			return errors.New("no write permission in app directory")
+		}
 		return err
 	}
 	if _, err := io.Copy(f, resp.Body); err != nil {
@@ -542,6 +642,7 @@ func (t *timerApp) ApplyUpdate(url string) error {
 		return err
 	}
 	if err := f.Close(); err != nil {
+		os.Remove(zipPath)
 		return err
 	}
 
@@ -576,14 +677,18 @@ func (t *timerApp) ApplyUpdate(url string) error {
 		os.Remove(zipPath)
 		return err
 	}
-	_, err = io.Copy(dst, src)
+	_, copyErr := io.Copy(dst, src)
 	src.Close()
-	dst.Close()
+	closeErr := dst.Close()
 	zr.Close()
 	os.Remove(zipPath)
-	if err != nil {
+	if copyErr != nil {
 		os.Remove(newExe)
-		return err
+		return copyErr
+	}
+	if closeErr != nil {
+		os.Remove(newExe)
+		return closeErr
 	}
 
 	t.mu.Lock()
@@ -606,27 +711,60 @@ func swapAndRestart() {
 		return
 	}
 	dir := filepath.Dir(exe)
-	old := filepath.Join(dir, "timer.exe.old")
+	old := exe + ".old"
+	newExe := exe + ".new"
 	_ = os.Remove(old)
 	if err := os.Rename(exe, old); err != nil {
 		log.Printf("update swap: %v", err)
 		return
 	}
-	if err := os.Rename(filepath.Join(dir, "timer.exe.new"), exe); err != nil {
+	if err := os.Rename(newExe, exe); err != nil {
 		log.Printf("update swap: %v", err)
 		_ = os.Rename(old, exe) // 回滚
 		return
 	}
-	// 直接拉起新版本。旧进程此刻尚未退出、单实例锁仍在，新实例首次拿锁会失败，
-	// 但 main 里的重试会在旧进程退出后接管（实测该时序可靠）。
+	// 带 --wait-restart 启动新版本：仅该模式下新进程会在旧进程彻底释放单实例锁前
+	// 短暂重试，避免普通二次启动误触发重复参数转发。
 	// 注意别用 os.StartProcess：ProcAttr 不带 Files 时 Windows 上报 invalid argument。
-	cmd := exec.Command(exe)
+	cmd := exec.Command(exe, "--wait-restart")
 	cmd.Dir = dir
 	if err := cmd.Start(); err != nil {
 		log.Printf("update restart: %v", err)
 		return
 	}
 	_ = cmd.Process.Release()
+}
+
+// windowOnDisplays 判断窗口是否有足够面积落在当前任意显示器的工作区内。
+func windowOnDisplays(b mygo.Rectangle, displays []mygo.Display) bool {
+	if len(displays) == 0 || b.Width <= 0 || b.Height <= 0 {
+		return true
+	}
+	const minVisible = 40
+	for _, d := range displays {
+		wa := d.WorkArea
+		if wa.Width <= 0 || wa.Height <= 0 {
+			wa = d.Bounds
+		}
+		left := max(b.X, wa.X)
+		top := max(b.Y, wa.Y)
+		right := min(b.X+b.Width, wa.X+wa.Width)
+		bottom := min(b.Y+b.Height, wa.Y+wa.Height)
+		if right-left >= minVisible && bottom-top >= minVisible {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureWindowOnScreen 防止拔掉外接显示器或改分辨率后，无任务栏的置顶窗体落到屏外失踪。
+func ensureWindowOnScreen(win *mygo.Window) {
+	if win == nil {
+		return
+	}
+	if !windowOnDisplays(win.Bounds(), mygo.Screen.Displays()) {
+		win.Center()
+	}
 }
 
 // makeToolWindow 给窗口加 WS_EX_TOOLWINDOW 样式：Windows 保证这类窗口
@@ -708,6 +846,10 @@ func createWindow(start Prefs) {
 	// 双保险：确保任务栏和 Alt+Tab 里都没有图标（只存在于托盘）
 	_ = win.SetIcon(trayIcon)
 	makeToolWindow(win.NativeHandle())
+	ensureWindowOnScreen(win)
+	mygo.Screen.OnDisplaysChanged(func() {
+		ensureWindowOnScreen(win)
+	})
 
 	// 点关闭 → 隐藏到托盘；托盘“退出”才会真正结束。
 	win.OnClose(func(e *mygo.CloseEvent) {
@@ -736,6 +878,7 @@ func createTray(start Prefs) {
 			if win.IsVisible() {
 				win.Hide()
 			} else {
+				ensureWindowOnScreen(win)
 				win.Show()
 			}
 		}},
@@ -864,12 +1007,21 @@ func main() {
 	mygo.BindAs("Timer", &app) // 绑定全局实例，窗口/偏好/菜单引用共享
 
 	mygo.App.SetName("DesktopTimer")
-	// 拿不到单实例锁时稍等重试一次：自动更新后新进程要在旧进程退出、锁释放后接管。
-	// 注意 RequestSingleInstanceLock 失败即向第一实例转发参数，不能反复重试。
+	// 仅自动更新拉起的 --wait-restart 进程会重试拿锁等待旧进程退出；
+	// 普通二次启动失败一次即完成参数转发并退出，不再重复转发。
+	waitRestart := false
+	for _, a := range os.Args[1:] {
+		if a == "--wait-restart" {
+			waitRestart = true
+			break
+		}
+	}
 	locked := mygo.App.RequestSingleInstanceLock()
-	if !locked {
-		time.Sleep(1500 * time.Millisecond)
-		locked = mygo.App.RequestSingleInstanceLock()
+	if !locked && waitRestart {
+		for i := 0; i < 10 && !locked; i++ {
+			time.Sleep(500 * time.Millisecond)
+			locked = mygo.App.RequestSingleInstanceLock()
+		}
 	}
 	if !locked {
 		return // 已有实例在跑，静默退出
@@ -879,7 +1031,7 @@ func main() {
 	// 删除会 Access denied——后台重试最多约 1 分钟，旧进程退出后即可删掉。
 	// （注意：正在运行的实例自己就运行在 .old 镜像上时，文件无法删除，属正常。）
 	if exe, err := os.Executable(); err == nil {
-		old := filepath.Join(filepath.Dir(exe), "timer.exe.old")
+		old := exe + ".old"
 		go func() {
 			for i := 0; i < 30; i++ {
 				err := os.Remove(old)
@@ -950,6 +1102,7 @@ func main() {
 				}
 			}
 		}
+		ensureWindowOnScreen(win)
 		win.Show()
 	})
 

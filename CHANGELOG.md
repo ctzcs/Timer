@@ -3,6 +3,23 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.4] - 2026-12-04
+
+### Fixed
+
+- **Alarms and phase transitions while hidden or occluded**: deadline wakeups are now scheduled on the Go side (`ScheduleWakeup` / `due` event) instead of relying solely on `requestAnimationFrame`, so timers hidden in the tray or covered by full-screen windows still ring and advance on time; blocking alarms unobtrusively reveal the window without stealing focus.
+- **Switching from cycle mode back to countdown**: `remainSec` is now reset to the configured duration instead of staying at `00.00` in a blinking paused state.
+- **Silent row deletion while editing the timetable**: temporarily invalid rows (e.g. changing start time before end time) are highlighted inline and held as unsaved drafts rather than being dropped by the backend; overlapping slots are also highlighted, and "+ Add time slot" after `23:55` falls back to a valid default range.
+- **Paused skip & free-loop pause semantics**: skipping while paused in timetable mode now respects the scheduled `endTs` instead of shifting forward and skipping an extra phase; pausing in free-loop mode (empty timetable) now freezes remaining time; stale "Day complete" state resets automatically after midnight; live cycle/timetable edits re-align the active phase immediately.
+- **Startup settings race & instant alarm stop**: startup now shares `applyState` so sound/alarm/animation preferences are never missed on cold WebView2 load; stopping or muting an alarm immediately fades out active Web Audio oscillators and resumes suspended audio contexts.
+- **Single-instance duplicate forwarding**: lock retries now run only for update-restarted processes (`--wait-restart`), preventing normal second-instance launches and CLI flags from firing twice.
+- **Off-screen window recovery & atomic config saves**: window bounds are validated against current displays on startup, display changes, and show; `config.json` writes are now atomic (temp file + rename) and serialized.
+- **UI & update polish**: hover play/pause button reflects running state (`▶` / `⏸`), hover bar stays visible while typing (`focus-within`), `Esc` reverts duration edits instead of committing, LCD double-click avoids phantom toggles, long breaks and work rounds are shown on the LCD badge, `≥100 min` hours format shows an explicit `h.m` tag, cycle numeric inputs clamp invalid values immediately, redirect update checks avoid downloading release HTML, pre-release versions compare properly, and tray tooltips update on language switches.
+
+### Added
+
+- Unit tests for atomic config writes, semver pre-release comparison, multi-monitor bounds checking (`app_test.go`), and the extracted pure timer/schedule engine (`frontend/engine.js`, `tools/engine_test.js`).
+
 ## [0.2.3] - 2026-11-13
 
 ### Added
